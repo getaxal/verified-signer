@@ -1,0 +1,85 @@
+// The life of one signing request, as a sequence diagram.
+// Render with ./render.sh
+//
+// How it is laid out: each participant is a column of small points joined by a dotted
+// lifeline. Each message is an edge between two points on the same row. A reply is written
+// left to right with dir=back, so the columns keep their order.
+//
+// To add a step, add a row: one point per participant, a link in each of the four lifelines,
+// a rank=same line, and the message. A label grows upward from its arrow, so a row whose label
+// has three lines, or that follows a box, needs minlen=2 on the enclave lifeline link above it.
+
+digraph signing_request {
+    rankdir  = TB
+    bgcolor  = white
+    ranksep  = 0.45
+    nodesep  = 0.7
+
+    node [fontname="Helvetica", fontsize=12]
+    edge [fontname="Helvetica", fontsize=10.5]
+
+    // Participants.
+    node [shape=box, style="rounded,filled", fillcolor="#eef2f8", color="#555555", margin="0.22,0.10"]
+    c0 [label="Caller"]
+    h0 [label="Host"]
+    e0 [label="Enclave", fillcolor="#eef7ee", color="#3d7a3d"]
+    p0 [label="Privy"]
+    { rank=same; c0 -> h0 -> e0 -> p0 [style=invis] }
+
+    // Rows. A point is a place on a lifeline where a message starts or ends.
+    node [shape=point, width=0.02, height=0.02, color="#9a9a9a", label=""]
+    c1; c2; c3; c4; c5; c6; c7; c8; c9; c10; c11; c12; c13
+    h1; h2; h3; h4; h5; h6; h7; h8; h9; h10; h11; h12; h13
+    e1; e2;     e4; e5;     e7; e8; e9; e10; e11; e12; e13
+    p1; p2; p3; p4; p5; p6; p7; p8; p9; p10; p11; p12; p13
+
+    // Work the enclave does on its own, drawn as a box on its lifeline.
+    node [shape=box, style="filled", fillcolor="#fff8e1", color="#b08a2e", margin="0.14,0.07", fontsize=10.5]
+    e3 [label="check body shape,\nthen verify JWT or HMAC"]
+    e6 [label="resolve wallet_address to a\ndelegated wallet of this user"]
+
+    // Lifelines.
+    edge [arrowhead=none, style=dotted, color="#9a9a9a", weight=100]
+    c0 -> c1 -> c2 -> c3 -> c4 -> c5 -> c6 -> c7 -> c8 -> c9 -> c10 -> c11 -> c12 -> c13
+    h0 -> h1 -> h2 -> h3 -> h4 -> h5 -> h6 -> h7 -> h8 -> h9 -> h10 -> h11 -> h12 -> h13
+    p0 -> p1 -> p2 -> p3 -> p4 -> p5 -> p6 -> p7 -> p8 -> p9 -> p10 -> p11 -> p12 -> p13
+
+    // The enclave's lifeline carries the extra room for the rows that follow a box.
+    e0 -> e1 -> e2 -> e3
+    e3 -> e4 [minlen=2]
+    e4 -> e5 -> e6
+    e6 -> e7 [minlen=2]
+    e7 -> e8 -> e9 -> e10 -> e11 -> e12 -> e13
+
+    { rank=same; c1;  h1;  e1;  p1  }
+    { rank=same; c2;  h2;  e2;  p2  }
+    { rank=same; c3;  h3;  e3;  p3  }
+    { rank=same; c4;  h4;  e4;  p4  }
+    { rank=same; c5;  h5;  e5;  p5  }
+    { rank=same; c6;  h6;  e6;  p6  }
+    { rank=same; c7;  h7;  e7;  p7  }
+    { rank=same; c8;  h8;  e8;  p8  }
+    { rank=same; c9;  h9;  e9;  p9  }
+    { rank=same; c10; h10; e10; p10 }
+    { rank=same; c11; h11; e11; p11 }
+    { rank=same; c12; h12; e12; p12 }
+    { rank=same; c13; h13; e13; p13 }
+
+    // Messages. Solid is a request, dashed is its reply.
+    edge [arrowhead=normal, arrowtail=normal, arrowsize=0.8, style=solid, color="#333333", weight=1]
+
+    c1  -> h1  [label="POST signing route,\nauth header"]
+    h2  -> e2  [label="same request\nover vsock"]
+
+    e4  -> p4  [label="get user\n(only when not cached)"]
+    e5  -> p5  [label="user and linked accounts", dir=back, style=dashed]
+
+    e7  -> p7  [label="list this user's wallets\nat that address (only when\nnot on the cached record)"]
+    e8  -> p8  [label="wallet with its signers", dir=back, style=dashed]
+
+    e9  -> p9  [label="wallet RPC, with\nauthorization signature"]
+    e10 -> p10 [label="signature", dir=back, style=dashed]
+
+    h11 -> e11 [label="200 with signature", dir=back, style=dashed]
+    c12 -> h12 [label="200 with signature", dir=back, style=dashed]
+}

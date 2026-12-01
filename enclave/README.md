@@ -2,6 +2,10 @@
 
 The enclave is the core security component of the verified-signer-service, running inside a Trusted Execution Environment (TEE) to ensure transaction integrity and user fund protection. It consists of two main logical components: the **Privy Signer** and the **Transaction Verifier**.
 
+Documentation is in [docs/](docs/README.md): the [architecture](docs/ARCHITECTURE.md), the
+[HTTP API](docs/API.md), the [Privy endpoints the enclave calls](docs/PRIVY_ENDPOINTS.md) and
+the [Solana backend integration notes](docs/SOLANA_BACKEND.md).
+
 ## Architecture Overview
 
 The enclave operates as a secure intermediary that:
@@ -29,7 +33,7 @@ The Transaction Verifier implements safety checks and validates transactions aga
 ## API Endpoints
 
 Full request and response shapes, including the HMAC preimages and error table, are in
-[API.md](API.md). The summary below is the route list.
+[docs/API.md](docs/API.md). The summary below is the route list.
 
 ### Health Check
 - **GET** `/api/v1/health/ping` - Health check endpoint for service availability
@@ -222,17 +226,20 @@ refused there regardless of what the enclave believes.
 Both sign a base64 serialized transaction with the user's delegated Solana wallet and return
 it signed; neither broadcasts it. The wallet is named by `wallet_address`, as on the Ethereum
 routes, with one difference that matters: a Solana address is base58 and **case sensitive**,
-so it is compared exactly and is not lowercased in the HMAC preimage, which is:
+so it is compared exactly and is not lowercased in the HMAC preimage. That preimage is
+otherwise the `secp256k1Sign` one, with the base64 transaction where the hash is:
 
 ```
-"solana" + ":" + method + ":" + encoding + ":" + walletAddress + ":" + hex(sha256(transaction)) + ":" + privyId
+transaction + ":" + privyId + ":" + walletAddress
 ```
+
+Backend integration notes, with a worked HMAC example, are in [docs/SOLANA_BACKEND.md](docs/SOLANA_BACKEND.md).
 
 Reading a user provisions their Solana wallet if they hold none, with the enclave's key
 quorum attached. Unlike the Ethereum wallet, a failure to create it does not fail the read:
 every signature on every chain starts by reading the user, so the Solana wallet is not
 allowed to take Ethereum signing down with it. The record is cached for one minute instead
-of two hours in that case, which is what retries the create. See [API.md](API.md#solana-wallets).
+of two hours in that case, which is what retries the create. See [docs/API.md](docs/API.md#solana-wallets).
 
 ### Attestation
 - **GET** `/api/v1/attest/bytes/:nonce` - Get attestation bytes for verification
@@ -273,14 +280,14 @@ The enclave runs as a service within the TEE and communicates with the host via 
 - Go development environment
 - Access to Privy signing infrastructure
 
-### Building
+### Building and deploying
 ```bash
-# Build the docker
-./docker-build.sh
-
-# Run on nitro enabled server
-./run.sh
+# On a Nitro-enabled instance, with the host already running
+./enclave-scripts/deploy.sh dev        # or staging, or prod
 ```
+
+The full steps, and what differs between dev, staging and prod, are under
+[Deploying](../README.md#deploying) in the repository README.
 
 ## Attestation
 

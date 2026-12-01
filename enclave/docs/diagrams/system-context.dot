@@ -1,0 +1,55 @@
+// The enclave, the host beside it, and the services they reach.
+// Render with ./render.sh
+
+digraph system_context {
+    rankdir  = TB
+    bgcolor  = white
+    fontname = "Helvetica"
+    fontsize = 13
+    nodesep  = 0.55
+    ranksep  = 0.60
+
+    node [shape=box, style="rounded,filled", fillcolor=white, color="#555555",
+          fontname="Helvetica", fontsize=12, margin="0.20,0.12"]
+    edge [fontname="Helvetica", fontsize=10.5, color="#555555", arrowsize=0.8]
+
+    backend [label="Axal backend\nor client"]
+
+    subgraph cluster_parent {
+        label     = "Parent EC2 instance"
+        labeljust = l
+        style     = "rounded"
+        color     = "#8a8a8a"
+        margin    = 20
+
+        inbound  [label="Host: HTTP proxy\nTCP 8080", fillcolor="#eef2f8"]
+        outbound [label="Host: byte forwarders\nvsock 50001, 50002, 50004", fillcolor="#eef2f8"]
+
+        subgraph cluster_tee {
+            label     = "Nitro Enclave, CID 5"
+            labeljust = l
+            style     = "rounded,filled"
+            fillcolor = "#eef7ee"
+            color     = "#3d7a3d"
+            margin    = 16
+
+            router [label="router\nvsock 50003"]
+            signer [label="privy-signer"]
+            attest [label="attestation"]
+        }
+    }
+
+    privy [label="api.privy.io"]
+    sm    [label="AWS Secrets Manager"]
+    imds  [label="EC2 instance metadata"]
+
+    // Green: a vsock hop between the enclave and the host. Blue: a network hop.
+    backend  -> inbound  [label="  HTTP", color="#2f5fa8", fontcolor="#2f5fa8"]
+    inbound  -> router   [label="  HTTP over vsock", color="#2e7d32", fontcolor="#2e7d32"]
+    router   -> signer
+    router   -> attest
+    signer   -> outbound [label="  vsock", color="#2e7d32", fontcolor="#2e7d32"]
+    outbound -> privy    [label="  TLS passes through", color="#2f5fa8", fontcolor="#2f5fa8"]
+    outbound -> sm       [label="  TLS passes through", color="#2f5fa8", fontcolor="#2f5fa8"]
+    outbound -> imds     [label="  HTTP", color="#2f5fa8", fontcolor="#2f5fa8"]
+}

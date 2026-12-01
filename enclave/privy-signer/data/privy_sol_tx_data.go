@@ -1,9 +1,7 @@
 package data
 
 import (
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"fmt"
 	"regexp"
 	"strings"
@@ -126,27 +124,22 @@ func (req *AxalSolSignTransactionRequest) GetPrivySignData() PrivySolSignTransac
 
 // AuthPayload binds the HMAC to the transaction, the user, and the wallet that will sign it.
 //
-// Two things differ from the eth preimages, both deliberately:
+// It is the eth secp256k1Sign preimage with the transaction where the hash is, so a caller
+// signs for both routes with one helper. One thing does not carry over: the wallet address is
+// NOT lower cased. A Solana address is base58, where case is part of the value, so folding it
+// would make two different keys share a preimage.
 //
-//   - The wallet address is NOT lower cased. A Solana address is base58, where case is part of
-//     the value, so folding it would make two different keys share a preimage.
-//   - It opens with the chain. "signTransaction" does not name a chain on its own, and the
-//     prefix keeps a signature computed for this route from ever validating on another.
+// Sharing the shape does not let a signature for one route validate on the other, because the
+// last field tells them apart: an EVM address begins with a 0, and base58 has no 0.
 //
-// The transaction is hashed rather than included, as the personal-sign message is, so the
-// preimage stays short and nothing signable reaches a log line. The digest is over the base64
-// string exactly as sent, so the caller hashes the same bytes it puts on the wire.
-//
-// The Privy id goes last because it is the one field that contains the separator.
+// The transaction is the base64 string exactly as sent. Base64 has no ':' and neither does
+// the address, so the Privy id — the one field that contains the separator — sits
+// unambiguously between them.
 func (req *AxalSolSignTransactionRequest) AuthPayload() string {
-	digest := sha256.Sum256([]byte(req.Params.Transaction))
 	return strings.Join([]string{
-		ChainTypeSolana,
-		req.Method,
-		req.Params.Encoding,
-		req.WalletAddress,
-		hex.EncodeToString(digest[:]),
+		req.Params.Transaction,
 		req.PrivyID,
+		req.WalletAddress,
 	}, ":")
 }
 

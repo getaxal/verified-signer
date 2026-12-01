@@ -3,8 +3,9 @@
 Wire contract for the enclave's HTTP API, as served through the host's VSOCK proxy.
 
 This document covers the routes that changed for multi-wallet support, the wallet
-provisioning route, and the Solana signing routes. For what the enclave *is*, see [README.md](README.md);
-for caching behaviour, see the Caching section there.
+provisioning route, and the Solana signing routes. For what the enclave *is*, see
+[ARCHITECTURE.md](ARCHITECTURE.md); for caching behaviour, see the Caching section of the
+[README](../README.md).
 
 - [Conventions](#conventions)
 - [Wallet selection](#wallet-selection)
@@ -453,8 +454,9 @@ Signs a Solana transaction with a wallet the authenticated user holds. The trans
 | `wallet_address` | string | **Required.** Base58, case sensitive. Must be a delegated solana wallet of the JWT's user. |
 
 The transaction is passed to Privy as sent; the enclave checks that it is base64 and within
-the size bound, and does not parse it. The wallet must be a required signer of the
-transaction, or Privy refuses it and that refusal is passed through.
+the size bound, and does not parse it. In particular it does not check that the wallet is one
+of the transaction's signers — build the transaction so that it is. Whatever Privy answers is
+passed through.
 
 ### Response `200`
 
@@ -534,21 +536,34 @@ log line.
 ### Solana `signTransaction`
 
 ```
-"solana" + ":" + method + ":" + encoding + ":" + walletAddress + ":" + hex(sha256(transaction)) + ":" + privyId
+transaction + ":" + privyId + ":" + walletAddress
 ```
 
-For a valid request that is:
-
-```
-solana:signTransaction:base64:<walletAddress>:<hex sha256>:<privyId>
-```
+The `secp256k1Sign` preimage with the transaction where the hash is, so one helper signs for
+both routes — with one exception:
 
 - `walletAddress` is used **as sent, not lowercased**. Base58 is case sensitive, so folding
-  the case would give two different keys the same preimage.
-- `transaction` is the base64 **string** exactly as it appears in the body, hashed as UTF-8
-  bytes — not the decoded transaction.
-- The leading `solana` keeps a signature computed for this route from validating on any
-  other.
+  the case would give two different keys the same preimage. A helper that lowercases the
+  wallet itself produces a signature this route rejects.
+- `transaction` is the base64 **string** exactly as it appears in `params.transaction`.
+
+A signature for one route cannot validate on the other despite the shared shape: the last
+field is an EVM address on one and a Solana address on the other, and no string is both.
+
+For the body
+
+```jsonc
+{
+  "privy_id": "did:privy:cm00000000000000000001",
+  "method": "signTransaction",
+  "params": { "transaction": "YSBzZXJpYWxpemVkIHNvbGFuYSB0cmFuc2FjdGlvbg==", "encoding": "base64" },
+  "wallet_address": "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM"
+}
+```
+
+and the shared secret `test-secret`, `auth` is
+`31af3b4ea851e0769b545f2dcd2180299dad86b57edf1cb98bf4be5bc8d0b5c5`. That value is pinned by a
+test, so it changes only if the preimage does.
 
 ---
 

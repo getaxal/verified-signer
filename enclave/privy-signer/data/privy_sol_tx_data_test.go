@@ -1,9 +1,7 @@
 package data
 
 import (
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -149,15 +147,30 @@ func TestSolSignTransactionRequestSendsPrivyOnlyItsOwnBody(t *testing.T) {
 func TestAxalSolSignTransactionAuthPayload(t *testing.T) {
 	req := validAxalSolRequest()
 
-	digest := sha256.Sum256([]byte(testSolTx))
-	want := "solana:signTransaction:base64:" + testSolWallet + ":" + hex.EncodeToString(digest[:]) + ":" + testSolPrivyID
+	want := testSolTx + ":" + testSolPrivyID + ":" + testSolWallet
 
 	if got := req.AuthPayload(); got != want {
 		t.Errorf("AuthPayload() = %q, want %q", got, want)
 	}
 }
 
-// Everything that decides what is signed, and by whom, has to move the preimage.
+// The caller signs both routes with one helper, so the two preimages have to be the same
+// shape: what is signed, then the user, then the wallet.
+func TestAxalSolSignTransactionAuthPayloadHasTheEthShape(t *testing.T) {
+	eth := NewAxalEthSecp256k1SignRequest("FIRST", "USER", "0xaaaa000000000000000000000000000000000001")
+	sol := NewAxalSolSignTransactionRequest("FIRST", "USER", testSolWallet)
+
+	if got, want := eth.AuthPayload(), "FIRST:USER:0xaaaa000000000000000000000000000000000001"; got != want {
+		t.Fatalf("eth AuthPayload() = %q, want %q", got, want)
+	}
+	if got, want := sol.AuthPayload(), "FIRST:USER:"+testSolWallet; got != want {
+		t.Errorf("solana AuthPayload() = %q, want %q", got, want)
+	}
+}
+
+// Everything that decides what is signed, and by whom, has to move the preimage. The method
+// and encoding are not in it, as the method is not on the eth route: each has exactly one
+// accepted value, so there is nothing for an attacker to change them to.
 func TestAxalSolSignTransactionAuthPayloadBindsEveryInput(t *testing.T) {
 	original := validAxalSolRequest()
 	base := original.AuthPayload()
@@ -166,11 +179,9 @@ func TestAxalSolSignTransactionAuthPayloadBindsEveryInput(t *testing.T) {
 		"transaction": func(req *AxalSolSignTransactionRequest) {
 			req.Params.Transaction = base64.StdEncoding.EncodeToString([]byte("a different transaction"))
 		},
-		"wallet":   func(req *AxalSolSignTransactionRequest) { req.WalletAddress = testSolOtherWallet },
-		"user":     func(req *AxalSolSignTransactionRequest) { req.PrivyID = "did:privy:cm00000000000000000002" },
-		"method":   func(req *AxalSolSignTransactionRequest) { req.Method = "signAndSendTransaction" },
-		"encoding": func(req *AxalSolSignTransactionRequest) { req.Params.Encoding = "hex" },
-		// The eth preimages lower case the wallet. Here that would make two keys share one.
+		"wallet": func(req *AxalSolSignTransactionRequest) { req.WalletAddress = testSolOtherWallet },
+		"user":   func(req *AxalSolSignTransactionRequest) { req.PrivyID = "did:privy:cm00000000000000000002" },
+		// The eth preimage lower cases the wallet. Here that would make two keys share one.
 		"wallet casing": func(req *AxalSolSignTransactionRequest) {
 			req.WalletAddress = strings.ToLower(req.WalletAddress)
 		},
@@ -186,12 +197,24 @@ func TestAxalSolSignTransactionAuthPayloadBindsEveryInput(t *testing.T) {
 	}
 }
 
-// The transaction is hashed into the preimage, not written into it.
-func TestAxalSolSignTransactionAuthPayloadDoesNotCarryTheTransaction(t *testing.T) {
-	req := validAxalSolRequest()
+// A signature for one route must not validate on the other, even though they share a shape.
+// What keeps them apart is the wallet: no string is both an EVM address and a Solana one, and
+// each route refuses a wallet that is not in its own format before the HMAC is looked at.
+func TestSolAndEthAuthPayloadsCannotCollide(t *testing.T) {
+	evm := "0xaaaa000000000000000000000000000000000001"
 
-	if strings.Contains(req.AuthPayload(), testSolTx) {
-		t.Error("the preimage carries the raw transaction")
+	if solAddressPattern.MatchString(evm) {
+		t.Error("an EVM address passes as a Solana address")
+	}
+	if evmAddressPattern.MatchString(testSolWallet) {
+		t.Error("a Solana address passes as an EVM address")
+	}
+
+	// The same first field and user on both routes still give different preimages.
+	eth := NewAxalEthSecp256k1SignRequest(testSolTx, testSolPrivyID, evm)
+	sol := NewAxalSolSignTransactionRequest(testSolTx, testSolPrivyID, testSolWallet)
+	if eth.AuthPayload() == sol.AuthPayload() {
+		t.Error("an eth and a solana request share a preimage")
 	}
 }
 

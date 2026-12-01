@@ -281,8 +281,7 @@ func (c *solTestClient) jwtFor(t *testing.T, privyID string) string {
 // The HMAC a caller of the Axal route computes, written out from the documented preimage
 // rather than through AuthPayload — so the test fails if the two ever drift apart.
 func solHMAC(secret string, transaction string, walletAddress string, privyID string) string {
-	digest := sha256.Sum256([]byte(transaction))
-	preimage := "solana:signTransaction:base64:" + walletAddress + ":" + hex.EncodeToString(digest[:]) + ":" + privyID
+	preimage := transaction + ":" + privyID + ":" + walletAddress
 
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(preimage))
@@ -528,23 +527,16 @@ func TestAxalSolSignTransaction_SignsWithTheNamedWallet(t *testing.T) {
 func TestAxalSolSignTransaction_RejectsARequestTheHMACDoesNotCover(t *testing.T) {
 	otherTx := base64.StdEncoding.EncodeToString([]byte("a different transaction"))
 
-	// The eth route's preimage shape, for a caller who assumed the two routes shared one.
-	ethStyle := func() string {
-		mac := hmac.New(sha256.New, []byte(solTestSecret))
-		mac.Write([]byte(solTestTx + ":" + walletTestPrivyID + ":" + strings.ToLower(solWalletAddr)))
-		return hex.EncodeToString(mac.Sum(nil))
-	}()
-
 	for name, signature := range map[string]string{
-		"wrong secret":              solHMAC("another-secret", solTestTx, solWalletAddr, walletTestPrivyID),
-		"a different transaction":   solHMAC(solTestSecret, otherTx, solWalletAddr, walletTestPrivyID),
-		"a different wallet":        solHMAC(solTestSecret, solTestTx, solOtherAddr, walletTestPrivyID),
-		"a different user":          solHMAC(solTestSecret, solTestTx, solWalletAddr, "did:privy:cm00000000000000000002"),
+		"wrong secret":            solHMAC("another-secret", solTestTx, solWalletAddr, walletTestPrivyID),
+		"a different transaction": solHMAC(solTestSecret, otherTx, solWalletAddr, walletTestPrivyID),
+		"a different wallet":      solHMAC(solTestSecret, solTestTx, solOtherAddr, walletTestPrivyID),
+		"a different user":        solHMAC(solTestSecret, solTestTx, solWalletAddr, "did:privy:cm00000000000000000002"),
+		// What a helper written for the eth route produces if it lower cases the wallet itself.
 		"a lower cased wallet":      solHMAC(solTestSecret, solTestTx, strings.ToLower(solWalletAddr), walletTestPrivyID),
-		"the eth preimage":          ethStyle,
 		"not a signature":           "deadbeef",
 		"an empty signature":        "",
-		"the preimage, not its mac": "solana:signTransaction:base64:" + solWalletAddr,
+		"the preimage, not its mac": solTestTx + ":" + walletTestPrivyID + ":" + solWalletAddr,
 	} {
 		t.Run(name, func(t *testing.T) {
 			state := &solServer{accounts: []data.LinkedAccount{walletZeroAccount(), solWalletAccount()}}
@@ -820,5 +812,30 @@ func TestSolSignTransaction_PassesAPrivyRefusalThrough(t *testing.T) {
 	}
 	if httpErr.Code != http.StatusBadRequest || httpErr.Message.Message != "privy refused to sign" {
 		t.Errorf("error = %d %q, want Privy's own 400 and message", httpErr.Code, httpErr.Message.Message)
+	}
+}
+
+// The worked example in SOLANA_BACKEND.md. The backend team checks their HMAC against these
+// values, so if the preimage ever changes this fails and says the document has to change too.
+func TestAxalSolSignTransaction_DocumentedTestVector(t *testing.T) {
+	const (
+		secret      = "test-secret"
+		privyID     = "did:privy:cm00000000000000000001"
+		wallet      = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM"
+		transaction = "YSBzZXJpYWxpemVkIHNvbGFuYSB0cmFuc2FjdGlvbg=="
+		documented  = "31af3b4ea851e0769b545f2dcd2180299dad86b57edf1cb98bf4be5bc8d0b5c5"
+	)
+
+	req := data.NewAxalSolSignTransactionRequest(transaction, privyID, wallet)
+
+	wantPreimage := "YSBzZXJpYWxpemVkIHNvbGFuYSB0cmFuc2FjdGlvbg==:did:privy:cm00000000000000000001:9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM"
+	if got := req.AuthPayload(); got != wantPreimage {
+		t.Fatalf("preimage = %q, want %q", got, wantPreimage)
+	}
+
+	cli := &PrivyClient{teeConfig: &enclave.TEEConfig{Axal: enclave.AxalConfig{AxalRequestSecretKey: secret}}}
+
+	if httpErr := cli.ValidateAxalSolSignTransactionAuth(documented, req); httpErr != nil {
+		t.Errorf("the documented HMAC does not validate: %+v", httpErr)
 	}
 }
