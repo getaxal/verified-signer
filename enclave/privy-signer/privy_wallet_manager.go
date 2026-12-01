@@ -87,9 +87,11 @@ func (cli *PrivyClient) CreateUserWallet(privyId string, purpose string) (*data.
 
 // Runs inside the singleflight critical section for one external id.
 func (cli *PrivyClient) createWalletForPurpose(privyId string, externalID string) (*data.LinkedAccount, *data.HttpError) {
-	// GetUser gives us the current wallet set and, as a side effect, guarantees the user has
-	// a wallet at HD index 0, which is the wallet the rest of the product assumes exists.
-	user, httpErr := cli.GetUser(privyId)
+	// This gives us the current wallet set and guarantees the user has an eth wallet at HD
+	// index 0, which is the wallet the rest of the product assumes exists. It is the eth read
+	// rather than GetUser because a purpose wallet has no use for a solana one: that one is
+	// provisioned in the background, and this request does not wait for it.
+	user, httpErr := cli.userWithWalletOn(privyId, data.ChainTypeEthereum)
 	if httpErr != nil {
 		return nil, httpErr
 	}
@@ -153,7 +155,7 @@ func (cli *PrivyClient) createWalletForPurpose(privyId string, externalID string
 	// immediately signs does not pay a second lookup. The entry is ours rather than Privy's, so
 	// it is dropped on the next user refetch — which is harmless, because the address lookup
 	// that produced it is also what recovers it.
-	cli.cacheUser(privyId, mergedUser(user, []*data.LinkedAccount{account}))
+	cli.mergeIntoCachedUser(privyId, user, []*data.LinkedAccount{account})
 
 	return account, nil
 }
@@ -226,7 +228,7 @@ func (cli *PrivyClient) userAccountForWallet(privyId string, user *data.PrivyUse
 	// Past the cache deliberately: the entry holds the same pre-create record just checked.
 	cli.InvalidateUser(privyId)
 
-	refetched, httpErr := cli.GetUser(privyId)
+	refetched, httpErr := cli.userWithWalletOn(privyId, data.ChainTypeEthereum)
 	if httpErr != nil {
 		log.Warnf("Could not reread user %s to place wallet %s: %+v", privyId, address, httpErr)
 		return nil

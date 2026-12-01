@@ -212,7 +212,7 @@ func newResolveClient(t *testing.T, state *resolveServer) *PrivyClient {
 		ttlcache.WithDisableTouchOnHit[string, data.PrivyUser](),
 	)
 
-	return &PrivyClient{
+	cli := &PrivyClient{
 		Environment: "test",
 		baseUrl:     server.URL,
 		client:      server.Client(),
@@ -224,6 +224,9 @@ func newResolveClient(t *testing.T, state *resolveServer) *PrivyClient {
 		},
 		userCache: cache,
 	}
+	t.Cleanup(cli.waitForBackground)
+
+	return cli
 }
 
 // A wallet created this way is a real embedded wallet and lands on the user's record at the next

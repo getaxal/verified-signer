@@ -390,17 +390,33 @@ enclave's key quorum attached as an additional signer. It appears in `linked_acc
 
 `GET /api/v1/user` creates the wallet when the user holds no embedded Solana wallet, through
 `POST /v1/users/{user_id}/wallets` with `chain_type: "solana"` and the quorum in
-`additional_signers`. Existing users get theirs the first time their record is read after
-this ships; there is no separate route to call.
+`additional_signers`. There is no separate route to call.
 
-**A user can come back without one, and that is not an error.** Every signature on every
-chain starts by reading the user, so a Solana create that fails is logged and the read
-succeeds — otherwise a Privy failure on a wallet most requests never touch would take eth
-signing down with it. Two cases produce a response with no delegated Solana wallet:
+**Eth signing never waits on this.** Every route that reads a user provisions the wallets they
+are owed, so an existing user gets a Solana wallet the first time any route touches them after
+this ships. But a route waits only for the chain it needs. The other chain's wallet is created
+in the background, and the request is answered without it:
+
+| Route | A missing eth wallet is | A missing Solana wallet is |
+|---|---|---|
+| `GET /api/v1/user` | Created and waited for | Created and waited for |
+| `POST /api/v1/user/wallet` | Created and waited for | Created in the background |
+| eth signing routes | Created and waited for | Created in the background |
+| Solana signing routes | Created in the background | Created and waited for |
+
+So an eth signature starts a Solana wallet's creation for a user who has none, and does not
+wait for it, nor for one already being created for the same user. The same holds the other
+way round. `GET /api/v1/user` waits for both, because its response is where a caller learns the
+addresses. A user who is owed both has them created at the same time, so the first call for a
+new user takes about as long as one create, not two.
+
+**A user can come back without one, and that is not an error.** `GET /api/v1/user` returns the
+user's eth wallets in the same response, so a Solana create that fails is logged and the read
+succeeds. Two cases produce a response with no delegated Solana wallet:
 
 | Case | What happens next |
 |---|---|
-| The create failed (Privy error, timeout) | The record is cached for **1 minute** instead of 2 hours, so the create is retried on the next read after that. |
+| The create failed (Privy error, timeout) | The create is not attempted again for **1 minute**, whichever route started it. After that, the next request for the user retries it. The user record keeps its normal 2 hour lifetime throughout, so eth signing is not sent back to Privy in the meantime. |
 | The user already holds an embedded Solana wallet **without** the quorum attached (`delegated: false`) | Nothing is created, and nothing is retried. Privy's create is a no-op for a chain type the user already holds, and attaching a signer to an existing wallet needs its owner's authorization — so the user has to delegate it from their own client. Once they do, signing works at once (see below), without waiting for the cache. |
 
 A wallet the user linked from outside, such as Phantom, is not an embedded wallet. Privy does

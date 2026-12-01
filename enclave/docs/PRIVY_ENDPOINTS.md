@@ -39,7 +39,7 @@ Two calls carry one more:
 
 | Privy endpoint | Privy docs | Enclave function | Purpose |
 |---|---|---|---|
-| `GET /v1/users/{user_id}` | [Get user by ID](https://docs.privy.io/api-reference/users/get) | `fetchAndCacheUser` | Read a user and their wallets |
+| `GET /v1/users/{user_id}` | [Get user by ID](https://docs.privy.io/api-reference/users/get) | `fetchUser` | Read a user and their wallets |
 | `POST /v1/users/{user_id}/wallets` | [Pregenerate wallets](https://docs.privy.io/api-reference/users/pregenerate-wallets) | `postCreateEmbeddedWallet` | Create a user's first Ethereum or Solana wallet |
 | `POST /v1/wallets` | [Create wallet](https://docs.privy.io/api-reference/wallets/create) | `postCreateWallet` | Create an additional Ethereum wallet for a purpose |
 | `GET /v1/wallets/{wallet_id}` | [Get wallet](https://docs.privy.io/api-reference/wallets/get) | `getWalletByExternalID` | Find a purpose wallet by its external id |
@@ -52,9 +52,17 @@ Calls in brackets happen only under the condition given.
 
 | Enclave route | Privy calls, in order |
 |---|---|
-| `GET /api/v1/user` | [`GET /v1/users/{id}`, when the user is not cached] → [`POST /v1/users/{id}/wallets` for Ethereum, when they have no delegated Ethereum wallet] → [`POST /v1/users/{id}/wallets` for Solana, when they have no Solana wallet] |
-| `POST /api/v1/user/wallet` | The user read above → [`GET /v1/wallets/ext_wal_<external_id>`, when the wallet is not on the user's record] → [`POST /v1/wallets`, when that returned `404`] → [`GET /v1/wallets/ext_wal_<external_id>` again, when the create failed] → [`GET /v1/users/{id}` once more, when the wallet is not yet on the record already read] |
-| Every signing route | The user read above → [`GET /v1/wallets?user_id=…&address=…`, when the address is not a delegated wallet on the cached record] → `POST /v1/wallets/{wallet_id}/rpc` |
+| `GET /api/v1/user` | [`GET /v1/users/{id}`, when the user is not cached] → [`POST /v1/users/{id}/wallets` for Ethereum, when they have no delegated Ethereum wallet] together with [`POST /v1/users/{id}/wallets` for Solana, when they have no Solana wallet] |
+| `POST /api/v1/user/wallet` | [`GET /v1/users/{id}`, when the user is not cached] → [`POST /v1/users/{id}/wallets` for Ethereum, when they have no delegated Ethereum wallet] → [`GET /v1/wallets/ext_wal_<external_id>`, when the wallet is not on the user's record] → [`POST /v1/wallets`, when that returned `404`] → [`GET /v1/wallets/ext_wal_<external_id>` again, when the create failed] → [`GET /v1/users/{id}` once more, when the wallet is not yet on the record already read] |
+| Every signing route | [`GET /v1/users/{id}`, when the user is not cached] → [`POST /v1/users/{id}/wallets` for the route's own chain, when they have no delegated wallet on it] → [`GET /v1/wallets?user_id=…&address=…`, when the address is not a delegated wallet on the cached record] → `POST /v1/wallets/{wallet_id}/rpc` |
+
+A signing route waits only for the wallet on its own chain. If the user has no wallet on the
+other chain, the same `POST /v1/users/{id}/wallets` is sent for that chain in the background,
+and the request is answered without waiting for it. `POST /api/v1/user/wallet` does the same:
+it waits for Ethereum and provisions Solana in the background.
+
+`GET /api/v1/user` waits for both wallets. When a user is owed both, the two creates are sent at
+the same time and the route answers once both have.
 
 For a cached user signing with a wallet already on their record, a signature costs one Privy
 call.
@@ -65,8 +73,9 @@ call.
 
 Privy docs: [Get user by ID](https://docs.privy.io/api-reference/users/get)
 
-Called from `fetchAndCacheUser` in
+Called from `fetchUser` in
 [privy_user_manager.go](../privy-signer/privy_user_manager.go) when a user is not in the cache.
+Reading a user creates nothing.
 
 `{user_id}` is the user's Privy DID, such as `did:privy:cm00000000000000000001`. No body.
 
@@ -89,8 +98,9 @@ cache is what keeps this call off the signing path.
 Privy docs: [Pregenerate wallets](https://docs.privy.io/api-reference/users/pregenerate-wallets)
 
 Called from `postCreateEmbeddedWallet` in
-[privy_user_manager.go](../privy-signer/privy_user_manager.go), during a user read. It creates
-the wallet a user does not yet have on a chain, with Axal's key quorum attached.
+[privy_user_manager.go](../privy-signer/privy_user_manager.go), when a route finds the user
+without a wallet on a chain it provisions (see the table above). It creates the wallet a user
+does not yet have on that chain, with Axal's key quorum attached.
 
 ```jsonc
 {
@@ -104,17 +114,21 @@ the wallet a user does not yet have on a chain, with Axal's key quorum attached.
 ```
 
 The two chains are sent as two separate calls, so a rejection of one cannot reject the other.
+For a user with no wallet on either chain, the two calls are open at Privy at the same time.
 
 The response is the user object. The enclave merges its `linked_accounts` into the record it
-already holds, then checks that a delegated wallet on that chain is now present.
+already holds, then checks that a delegated wallet on that chain is now present. The merge can
+be repeated without adding anything twice: a wallet is matched on its id, and an account that
+has no id, such as an email or a wallet linked from outside, is added only when the record does
+not already hold it.
 
 | Chain | If the call fails, or the wallet comes back undelegated |
 |---|---|
-| Ethereum | The user read fails. A failed call returns Privy's status; an undelegated wallet returns `500`. |
-| Solana | Logged. The user read succeeds without a Solana wallet. |
+| Ethereum | When a request is waiting for the wallet, the request fails: a failed call returns Privy's status, and an undelegated wallet returns `500`. When the create was started in the background, it is logged and not started in the background again for 1 minute. |
+| Solana | Logged. The request carries on without a Solana wallet, and the create is not tried again for 1 minute. |
 
 This call carries no idempotency key. Duplicates are prevented inside one enclave by collapsing
-concurrent first reads of a user into one.
+concurrent creates for one user and chain into one.
 
 ### POST /v1/wallets
 
@@ -266,6 +280,12 @@ breaks.
 | A wallet created with `owner.user_id` appears in the user's `linked_accounts` as an embedded wallet at the next index, with `delegated: true`. | `accountForWallet`, which takes `wallet_index` from the user record. |
 | That appearance can lag behind the create. | The same function returns the wallet with `wallet_index: -1` when the record has not caught up. |
 | `linked_accounts` entries do not carry `external_id`. | The external id is copied from the wallet object onto the cached record. |
+
+One more is assumed, and has not yet been run against Privy:
+
+| Behaviour | Relied on by |
+|---|---|
+| Two `POST /v1/users/{user_id}/wallets` calls for one user, one for each chain, can be open at the same time and both succeed. | `GetUser` for a new user, and any other route called for a user with no wallets. If Privy rejects the Ethereum one, the request fails and the caller's retry creates the wallet. If it rejects the Solana one, the user comes back without a Solana wallet and the create is tried again after 1 minute. |
 
 ## Privy concepts behind this
 

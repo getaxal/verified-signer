@@ -36,8 +36,10 @@ entry with `chain_type: "solana"` and `delegated: true`:
 
 Two things to know:
 
-- **The wallet is created by this call.** A user with no Solana wallet gets one the first
-  time their record is read. Existing users get theirs on their first read after this ships.
+- **The wallet is created by this call.** A user with no Solana wallet gets one when
+  `GET /api/v1/user` is called for them, and the call waits for it, so the response carries
+  it. That includes existing users, once this ships. Other routes, eth signing among them,
+  also start creating it for a user who has none, but in the background and without waiting.
 - **This route takes the user's Privy JWT.** No HMAC route returns a user's wallets, so store
   the Solana address the same way you store the eth one.
 
@@ -158,16 +160,19 @@ Solana wallets. The response is the same.
 ## When there is no Solana wallet
 
 `GET /api/v1/user` can succeed and still return no delegated Solana wallet. Creating the
-wallet is not allowed to fail the read, because every eth signature starts with the same
-read. There are two cases:
+wallet is not allowed to fail the read, because the same response carries the user's eth
+wallets. There are two cases:
 
 | What you see | Why | What to do |
 |---|---|---|
 | No `solana` entry in `linked_accounts` | The create at Privy failed. | Read the user again after a minute. The enclave retries the create then. |
 | A `solana` entry with `delegated: false` | The user already had a Solana wallet, made without the enclave's signer attached. The enclave cannot attach it. | The user has to delegate the wallet from the client app. Once they have, signing works straight away. |
 
-In both cases a signing request for that user is rejected with `400` and
+In both cases a Solana signing request for that user is rejected with `400` and
 `requested wallet is not a delegated solana wallet for this user`.
+
+Eth signing is not held up by any of this. An eth signing request for a user with no Solana
+wallet starts creating one in the background, and is answered without waiting for it.
 
 ## Errors
 

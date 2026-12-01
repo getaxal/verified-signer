@@ -84,7 +84,9 @@ var chainLabels = map[string]string{
 // Resolves a wallet by address on one chain. The chain is fixed by the route, never taken
 // from the request, so a wallet on another chain cannot be signed with through it.
 func (cli *PrivyClient) resolveDelegatedWalletOnChain(privyId string, walletAddress string, chainType string) (*data.LinkedAccount, *data.HttpError) {
-	user, httpErr := cli.GetUser(privyId)
+	// Wait for this chain's wallet alone. The other chain's is provisioned in the background:
+	// going through GetUser would make this signature wait on a create it has no use for.
+	user, httpErr := cli.userWithWalletOn(privyId, chainType)
 	if httpErr != nil {
 		return nil, httpErr
 	}
@@ -112,7 +114,7 @@ func (cli *PrivyClient) resolveDelegatedWalletOnChain(privyId string, walletAddr
 		if account := cli.signableAccountForWallet(privyId, privyWallet, chainType); account != nil {
 			// Fold it into the cached record so the next signature for this wallet resolves
 			// without the lookup.
-			cli.cacheUser(privyId, mergedUser(user, []*data.LinkedAccount{account}))
+			cli.mergeIntoCachedUser(privyId, user, []*data.LinkedAccount{account})
 
 			return account, nil
 		}

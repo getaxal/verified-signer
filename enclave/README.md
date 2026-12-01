@@ -235,11 +235,13 @@ transaction + ":" + privyId + ":" + walletAddress
 
 Backend integration notes, with a worked HMAC example, are in [docs/SOLANA_BACKEND.md](docs/SOLANA_BACKEND.md).
 
-Reading a user provisions their Solana wallet if they hold none, with the enclave's key
-quorum attached. Unlike the Ethereum wallet, a failure to create it does not fail the read:
-every signature on every chain starts by reading the user, so the Solana wallet is not
-allowed to take Ethereum signing down with it. The record is cached for one minute instead
-of two hours in that case, which is what retries the create. See [docs/API.md](docs/API.md#solana-wallets).
+`GET /api/v1/user` provisions the user's Solana wallet if they hold none, with the enclave's
+key quorum attached, and waits for it. Unlike the Ethereum wallet, a failure to create the
+Solana one does not fail the read, and the create is not tried again for a minute. A new user
+is owed both wallets, and the two are created at the same time. The signing routes wait only
+for their own chain's wallet and provision the other chain's in the background: an Ethereum
+signature starts a missing Solana wallet's creation and is answered without waiting for it, and
+the same holds the other way round. See [docs/API.md](docs/API.md#solana-wallets).
 
 ### Attestation
 - **GET** `/api/v1/attest/bytes/:nonce` - Get attestation bytes for verification

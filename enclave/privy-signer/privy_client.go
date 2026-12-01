@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/getaxal/verified-signer/enclave"
@@ -26,9 +27,10 @@ const (
 	// linked emails, accepted terms, MFA -- rather than by the wallet set.
 	userCacheTTL = 2 * time.Hour
 
-	// How long a record is served while the user is still owed a solana wallet, which is how
-	// soon the create is tried again. See userRecordTTL.
-	solWalletRetryTTL = time.Minute
+	// How long to leave a user alone after a wallet create failed for them, before it is tried
+	// again. It is kept apart from the user record's lifetime on purpose: the record is shared
+	// by both chains, and a failure on one is not allowed to shorten it for the other.
+	walletCreateRetryInterval = time.Minute
 
 	cacheCapacity = 1000
 )
@@ -40,12 +42,29 @@ type PrivyClient struct {
 	teeConfig     *enclave.TEEConfig
 	authorization string
 	userCache     *ttlcache.Cache[string, data.PrivyUser]
-	// userFetchGroup serializes and collapses concurrent first-time GetUser calls
-	// per privyId so that they share a single GET + at most one create-wallet POST per chain.
+	// cacheMu makes a read-merge-write of one cached record a single step. Wallets on different
+	// chains are provisioned independently, so without it two merges into the same record could
+	// each start from the old one and the later write would drop the earlier wallet.
+	cacheMu sync.Mutex
+	// userFetchGroup collapses concurrent first-time reads of one user into a single GET.
 	userFetchGroup singleflight.Group
+	// walletProvisionGroup collapses concurrent creates of one user's first wallet on one chain,
+	// keyed by user and chain. Two callers that both see a wallet-less user must not become two
+	// wallets. Keying by chain as well is what keeps one chain from queueing behind the other.
+	walletProvisionGroup singleflight.Group
 	// walletCreateGroup does the same for purpose-built wallets, keyed by external id.
 	// Two concurrent requests for the same user and purpose must not become two wallets.
 	walletCreateGroup singleflight.Group
+	// createRetryAt holds, per user and chain, the time before which a failed wallet create is
+	// not tried again (provisionKey -> time.Time).
+	createRetryAt sync.Map
+	// backgroundProvisions marks the wallets being created in the background right now, per
+	// user and chain, so that a burst of requests for one user starts one goroutine and not one
+	// each.
+	backgroundProvisions sync.Map
+	// background counts the provisioning goroutines still running. Nothing in the enclave
+	// waits on it; it is there so tests can.
+	background sync.WaitGroup
 }
 
 // Inits a new Privy Client with a custom Transport Layer service that routes https through the privyAPIVsockPort. It initates it to privysigner.PrivyCli.

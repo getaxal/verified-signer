@@ -250,6 +250,7 @@ func newWalletProvisioningClient(t *testing.T, getDelay time.Duration) (*PrivyCl
 		},
 		userCache: cache,
 	}
+	t.Cleanup(cli.waitForBackground)
 
 	return cli, state
 }

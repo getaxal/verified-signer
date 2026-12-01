@@ -156,7 +156,9 @@ Step by step, for every signing route:
    verified.
 3. The credential is verified. A JWT yields the user's Privy id from its `sub` claim. An HMAC
    covers the user id the body names.
-4. The user is read, from the cache or from Privy.
+4. The user is read, from the cache or from Privy. If they have no wallet on the route's chain,
+   one is created and the request waits for it. If they have none on the other chain, one is
+   created in the background and the request does not wait.
 5. `wallet_address` is resolved to one of that user's delegated wallets on the chain the route
    is for. The chain comes from the route, never from the request.
 6. The RPC body is built, signed with the authorization key and posted to Privy.
@@ -204,15 +206,35 @@ valid authorization signature from a key quorum attached to the wallet.
 **What a user's wallets are.** They come from the `linked_accounts` of the Privy user record. A
 wallet is signable when its entry has `delegated: true` and the route's `chain_type`.
 
-**Provisioning on read.** Reading a user creates what is missing:
+**Provisioning.** Every route that reads a user creates the first wallets they are missing, on
+both chains. What differs is which create the request waits for:
 
-| Wallet | Created when | If the create fails |
+| Route | Ethereum | Solana |
 |---|---|---|
-| First Ethereum wallet | The user has no delegated Ethereum wallet | The read fails |
-| Solana wallet | The user has no delegated Solana wallet and no embedded Solana wallet at all | The read succeeds, and the record is cached for 1 minute so the create is retried |
+| `GET /user` | Waits | Waits |
+| `POST /user/wallet` | Waits | In the background |
+| Ethereum signing | Waits | In the background |
+| Solana signing | In the background | Waits |
 
-The Solana create is not allowed to fail the read because every signature on every chain starts
-with that read.
+A route waits only for the chain it needs. The other chain's wallet is created in a background
+goroutine, so a signature on one chain never waits while a wallet is created on the other and is
+never slowed by a create that keeps failing there. `GET /user` waits for both, because its
+response is where a caller learns the addresses. For a user who is owed both, it sends the two
+creates at the same time, so the call takes as long as the slower create and not the two
+together.
+
+| Wallet | Created when | If the create fails while a request waits | If it fails in the background |
+|---|---|---|---|
+| First Ethereum wallet | The user has no delegated Ethereum wallet | The request fails | Logged, and not tried in the background again for 1 minute |
+| Solana wallet | The user has no delegated Solana wallet and no embedded Solana wallet at all | The request carries on without it, and the create is not tried again for 1 minute | Logged, and not tried again for 1 minute |
+
+`GET /user` returns the Ethereum wallets in the same response, which is why a failed Solana
+create is not allowed to fail it. A request that is waiting for an Ethereum wallet always gets
+an attempt, whatever happened in the background.
+
+Neither create depends on the other. When `GET /user` fails because the Ethereum create failed,
+it answers at once, and the Solana create it started alongside still runs to its end. That
+wallet is on the record for the next read.
 
 **Purpose wallets.** `POST /user/wallet` creates an additional Ethereum wallet named by purpose.
 The purpose maps to the Privy external id `<DID subject>-<purpose>`. Four guards keep a repeated
@@ -242,10 +264,12 @@ and through them the wallets.
 | Property | Value |
 |---|---|
 | Lifetime of a record | 2 hours |
-| Lifetime while a Solana wallet is still owed | 1 minute |
 | Capacity | 1000 users |
 | Reads extend the lifetime | No |
 | Written by | A user read, a wallet create, and an address resolved at Privy |
+
+A failed Solana create does not shorten a record's lifetime. Its retry is timed separately, so
+the record Ethereum signing relies on is not read from Privy again because of it.
 
 Delegation state is cached with everything else. Revoking a wallet's delegation can take up to
 2 hours to show here, but Privy checks the signer on every RPC call, so a revoked wallet is
@@ -309,10 +333,20 @@ uses.
 
 - Each request runs in its own goroutine.
 - Concurrent first reads of one user collapse into a single fetch (a `singleflight` group keyed
-  by Privy id), and so into at most one wallet create per chain.
+  by Privy id).
+- Concurrent creates of one user's first wallet on one chain collapse into a single create,
+  keyed by user and chain. A create on one chain does not queue behind a create on the other.
 - Concurrent creates of one purpose wallet collapse the same way, keyed by external id.
 - A cached record is handed out as a copy. A merge into it copies the linked-accounts slice
   first, so readers never see a record change underneath them.
+- A merge starts from the record in the cache at that moment, under a lock. Two wallets created
+  at the same time for one user therefore both land in the record.
+- `GET /user` for a user owed both wallets starts the Solana create on the background path,
+  runs the Ethereum create itself, and then joins the Solana create. The two calls to Privy are
+  open at the same time.
+- Background provisioning runs in its own goroutine, at most one per user and chain at a time,
+  however many requests arrive for that user meanwhile. A panic in it is recovered and logged,
+  so it cannot end the process.
 
 All of this is per process. Two enclaves share neither cache nor in-flight state. Across
 instances, a purpose wallet is kept single by Privy: its external id is unique per app, and the
