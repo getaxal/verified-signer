@@ -4,16 +4,33 @@ import (
 	"net/http"
 
 	"github.com/getaxal/verified-signer/common/vsock"
+	"github.com/getaxal/verified-signer/enclave/privy-signer/data"
+	"github.com/getaxal/verified-signer/enclave/privy-signer/signing"
+	"github.com/getaxal/verified-signer/enclave/privy-signer/users"
 	"github.com/gin-gonic/gin"
 	log "github.com/sirupsen/logrus"
 )
 
-func InitRouter(routerVsockPort uint32) {
+// Authenticator establishes which user a request on a user route comes from.
+type Authenticator interface {
+	// Verifies a user's access token and returns the id of the user it was issued to.
+	User(token string) (string, *data.HttpError)
+}
+
+// API is what the routes are served from. The router holds the services as interfaces and
+// knows nothing of how either is built.
+type API struct {
+	Auth    Authenticator
+	Users   users.Service
+	Signing signing.Service
+}
+
+func InitRouter(routerVsockPort uint32, api *API) {
 	// Initialize Gin router
 	r := gin.Default()
 
 	// Init routes
-	initRoutes(r)
+	initRoutes(r, api)
 
 	// Create vsock listener
 	listener, err := vsock.Listen(routerVsockPort, &vsock.Config{})
@@ -32,20 +49,24 @@ func InitRouter(routerVsockPort uint32) {
 }
 
 // Initiate the API routes here
-func initRoutes(r *gin.Engine) {
+func initRoutes(r *gin.Engine, api *API) {
 	v1 := r.Group("/api/v1")
 	{
 		// User routes for user initiated signing
 		userGroup := v1.Group("/user")
 		{
-			userGroup.GET("", GetUserHandler)
-			userGroup.POST("/wallet", CreateUserWalletHandler)
+			userGroup.GET("", api.GetUserHandler)
 
 			signerGroup := userGroup.Group("/signer")
 			{
 				ethGroup := signerGroup.Group("/eth")
 				{
-					ethGroup.POST("/secp256k1Sign", UserEthSecp256k1SignTxHandler)
+					ethGroup.POST("/secp256k1Sign", api.UserEthSecp256k1SignTxHandler)
+				}
+
+				solGroup := signerGroup.Group("/solana")
+				{
+					solGroup.POST("/signTransaction", api.UserSolSignTransactionHandler)
 				}
 			}
 
@@ -58,8 +79,12 @@ func initRoutes(r *gin.Engine) {
 			{
 				axalEthGroup := axalSignerGroup.Group("/eth")
 				{
-					axalEthGroup.POST("/secp256k1Sign", AxalEthSecp256k1SignTxHandler)
-					axalEthGroup.POST("/personalSign", AxalEthPersonalSignHandler)
+					axalEthGroup.POST("/secp256k1Sign", api.AxalEthSecp256k1SignTxHandler)
+				}
+
+				axalSolGroup := axalSignerGroup.Group("/solana")
+				{
+					axalSolGroup.POST("/signTransaction", api.AxalSolSignTransactionHandler)
 				}
 			}
 		}

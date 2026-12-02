@@ -10,32 +10,13 @@ import (
 const maxExternalIDLength = 64
 
 var (
-	// Stricter than purposePattern on purpose: a wallet purpose becomes part of a Privy
-	// external id, whose charset excludes the dots purposePattern allows.
+	// A wallet purpose becomes part of a Privy external id, so it keeps to that charset.
 	walletPurposePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
 	// The subject of a Privy DID. Checked rather than assumed, since it is concatenated
 	// into an identifier with a restricted charset.
 	privySubjectPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 )
-
-// CreateUserWalletRequest asks for an additional delegated eth wallet for the
-// authenticated user, identified by what the wallet is for.
-//
-// The HD index is deliberately not part of this API. Privy's server API will not let us
-// pin one — wallet_index is read-only on the wallet it returns — so an index in the
-// request would promise something we cannot honour. A purpose is something we can honour:
-// it maps to a stable external id, which is how the wallet is recognised on a repeat call.
-type CreateUserWalletRequest struct {
-	Purpose string `json:"purpose"`
-}
-
-func (req *CreateUserWalletRequest) Validate() error {
-	if !walletPurposePattern.MatchString(req.Purpose) {
-		return fmt.Errorf("purpose must be a lowercase identifier of up to 32 characters")
-	}
-	return nil
-}
 
 // Derives the Privy external id for one of a user's purpose-built wallets.
 //
@@ -58,6 +39,28 @@ func WalletExternalID(privyId string, purpose string) (string, error) {
 	}
 
 	return externalID, nil
+}
+
+// The suffix that marks a purpose wallet's external id as the solana one.
+//
+// Privy keeps external ids unique per app, so a user's wallets for one purpose on two chains
+// cannot share an id. The eth wallet keeps the plain form, which is the one wallets created
+// before solana existed already carry and which Privy does not let us change.
+const solanaExternalIDSuffix = "-solana"
+
+// Derives the Privy external id for one of a user's purpose-built wallets on a chain.
+//
+// An eth wallet is `<DID subject>-<purpose>`. A solana wallet is the same with `-solana`
+// after it.
+func WalletExternalIDOn(privyId string, purpose string, chainType string) (string, error) {
+	switch chainType {
+	case ChainTypeEthereum:
+		return WalletExternalID(privyId, purpose)
+	case ChainTypeSolana:
+		return WalletExternalID(privyId, purpose+solanaExternalIDSuffix)
+	default:
+		return "", fmt.Errorf("no external id form for chain %q", chainType)
+	}
 }
 
 // Reports whether an external id is one this enclave would have assigned to the given user.

@@ -1,0 +1,53 @@
+// What happens to one wealth plan wallet during GET /user, with every way it can fail.
+// The Ethereum wallet and the Solana wallet each go through this, at the same time.
+// Render with ./render.sh
+
+digraph wealth_plan_wallet {
+    rankdir  = TB
+    bgcolor  = white
+    fontname = "Helvetica"
+    fontsize = 13
+    nodesep  = 0.55
+    ranksep  = 0.45
+
+    node [shape=box, style="rounded,filled", fillcolor=white, color="#555555",
+          fontname="Helvetica", fontsize=12, margin="0.22,0.12"]
+    edge [fontname="Helvetica", fontsize=10.5, color="#555555", arrowsize=0.8]
+
+    start [label="One wealth plan wallet\nthe Ethereum one, or the Solana one", fillcolor="#eef2f8"]
+
+    node [shape=diamond, style="filled", fillcolor="#fff8e1", color="#b08a2e", margin="0.05,0.05"]
+    onrecord [label="Does the user's record show\na wallet with this tag?"]
+    answer   [label="What does\nPrivy answer?"]
+    created  [label="Did the\ncreate succeed?"]
+    there    [label="Is the wallet\nthere now?"]
+    usable   [label="Is it this user's, on the right chain,\nwith Axal's key quorum as a signer?"]
+
+    node [shape=box, style="rounded,filled", fillcolor=white, color="#555555", margin="0.22,0.12"]
+    lookup  [label="Look the wallet up at Privy by its tag"]
+    create  [label="Create the wallet\nowner: the user\nsigner: Axal's key quorum\nidempotency key: made from the tag"]
+    again   [label="Look it up by its tag once more.\nA create can land at Privy\nand still come back as an error."]
+    record  [label="Add it to the user's record,\nwith its tag", fillcolor="#eef7ee", color="#3d7a3d"]
+    nothing [label="Nothing to do", fillcolor="#eef7ee", color="#3d7a3d"]
+
+    node [fillcolor="#fdecea", color="#b3423a"]
+    faillookup [label="Fail with the lookup's error.\nAn error is never taken to mean\nthat no wallet exists."]
+    failcreate [label="Fail with the create's error"]
+    failusable [label="Fail with 500.\nThe wallet is not recorded\nas one Axal can sign with."]
+
+    start    -> onrecord
+    onrecord -> nothing    [label="  yes"]
+    onrecord -> lookup     [label="  no"]
+    lookup   -> answer
+    answer   -> usable     [label="  a wallet"]
+    answer   -> create     [label="  404"]
+    answer   -> faillookup [label="  an error"]
+    create   -> created
+    created  -> usable     [label="  yes"]
+    created  -> again      [label="  no"]
+    again    -> there
+    there    -> usable     [label="  yes"]
+    there    -> failcreate [label="  no"]
+    usable   -> record     [label="  yes"]
+    usable   -> failusable [label="  no"]
+}

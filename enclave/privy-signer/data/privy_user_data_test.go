@@ -616,3 +616,71 @@ func TestCreateWalletRequest_EdgeCases(t *testing.T) {
 		}
 	})
 }
+
+// A user's wallets for one purpose on two chains cannot share an external id, because Privy
+// keeps them unique. The eth wallet keeps the form wallets created before solana already
+// carry. The solana wallet is the same with the chain after it.
+func TestWalletExternalIDOn(t *testing.T) {
+	const privyID = "did:privy:cm00000000000000000001"
+
+	for chainType, want := range map[string]string{
+		ChainTypeEthereum: "cm00000000000000000001-wealth_plan",
+		ChainTypeSolana:   "cm00000000000000000001-wealth_plan-solana",
+	} {
+		got, err := WalletExternalIDOn(privyID, "wealth_plan", chainType)
+		if err != nil {
+			t.Fatalf("WalletExternalIDOn(%s) error = %v", chainType, err)
+		}
+		if got != want {
+			t.Errorf("WalletExternalIDOn(%s) = %q, want %q", chainType, got, want)
+		}
+
+		// Both forms are ones the enclave recognises as this user's, and nobody else's.
+		if !ExternalIDBelongsToUser(got, privyID) {
+			t.Errorf("%q is not recognised as belonging to %s", got, privyID)
+		}
+		if ExternalIDBelongsToUser(got, "did:privy:cm00000000000000000002") {
+			t.Errorf("%q is recognised as belonging to another user", got)
+		}
+	}
+
+	// The eth form is exactly what WalletExternalID has always produced.
+	plain, _ := WalletExternalID(privyID, "wealth_plan")
+	onEth, _ := WalletExternalIDOn(privyID, "wealth_plan", ChainTypeEthereum)
+	if plain != onEth {
+		t.Errorf("the eth external id changed: %q, was %q", onEth, plain)
+	}
+
+	if got, err := WalletExternalIDOn(privyID, "wealth_plan", "bitcoin"); err == nil {
+		t.Errorf("WalletExternalIDOn(bitcoin) = %q, want an error for a chain with no form", got)
+	}
+	if got, err := WalletExternalIDOn(privyID, "Not A Purpose", ChainTypeSolana); err == nil {
+		t.Errorf("WalletExternalIDOn() = %q for an invalid purpose, want an error", got)
+	}
+}
+
+// A wallet is found by its tag only on the chain asked for.
+func TestGetDelegatedWalletByExternalID(t *testing.T) {
+	user := &PrivyUser{LinkedAccounts: []LinkedAccount{
+		{WalletID: "w0", Type: "wallet", ChainType: ChainTypeEthereum, Delegated: true},
+		{WalletID: "w1", Type: "wallet", ChainType: ChainTypeEthereum, Delegated: true, ExternalID: "u-wealth_plan"},
+		{WalletID: "s1", Type: "wallet", ChainType: ChainTypeSolana, Delegated: true, ExternalID: "u-wealth_plan-solana"},
+		{WalletID: "s2", Type: "wallet", ChainType: ChainTypeSolana, Delegated: false, ExternalID: "u-undelegated"},
+	}}
+
+	if got := user.GetDelegatedWalletByExternalID(ChainTypeEthereum, "u-wealth_plan"); got == nil || got.WalletID != "w1" {
+		t.Errorf("eth lookup = %+v, want w1", got)
+	}
+	if got := user.GetDelegatedWalletByExternalID(ChainTypeSolana, "u-wealth_plan-solana"); got == nil || got.WalletID != "s1" {
+		t.Errorf("solana lookup = %+v, want s1", got)
+	}
+	if got := user.GetDelegatedWalletByExternalID(ChainTypeSolana, "u-wealth_plan"); got != nil {
+		t.Errorf("an eth wallet's tag matched on solana: %+v", got)
+	}
+	if got := user.GetDelegatedWalletByExternalID(ChainTypeSolana, "u-undelegated"); got != nil {
+		t.Errorf("an undelegated wallet matched: %+v", got)
+	}
+	if got := user.GetDelegatedWalletByExternalID(ChainTypeEthereum, ""); got != nil {
+		t.Errorf("an empty tag matched the untagged wallet: %+v", got)
+	}
+}

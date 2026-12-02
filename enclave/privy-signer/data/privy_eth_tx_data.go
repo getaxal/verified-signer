@@ -2,8 +2,11 @@ package data
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 )
+
+var evmAddressPattern = regexp.MustCompile(`^0x[0-9a-fA-F]{40}$`)
 
 // Interface for all Eth transaction requests
 type EthTxRequest interface {

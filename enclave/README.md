@@ -2,62 +2,69 @@
 
 The enclave is the core security component of the verified-signer-service, running inside a Trusted Execution Environment (TEE) to ensure transaction integrity and user fund protection. It consists of two main logical components: the **Privy Signer** and the **Transaction Verifier**.
 
+Documentation is in [docs/](docs/README.md): the [architecture](docs/ARCHITECTURE.md), the
+[request flows](docs/FLOWS.md), the [HTTP API](docs/API.md), the
+[Privy endpoints the enclave calls](docs/PRIVY_ENDPOINTS.md) and the
+[Solana backend integration notes](docs/SOLANA_BACKEND.md).
+
 ## Architecture Overview
 
 The enclave operates as a secure intermediary that:
-1. **Verifies** transactions against user-defined rules and safety constraints
-2. **Signs** approved transactions through Privy's delegated signing infrastructure
-3. **Attests** to its integrity and authenticity through TEE capabilities
+1. **Authenticates** each request: a Privy JWT from a user, or an HMAC from the Axal backend
+2. **Checks the wallet** the request names: it must belong to that user, and Axal must be allowed to sign with it
+3. **Signs** through Privy's delegated signing infrastructure
+4. **Attests** to its integrity and authenticity through TEE capabilities
 
-All external communication is secured through HTTPS connections that cannot be intercepted by the host system due to TLS encryption.
+It does not inspect what is being signed. There is no transaction verifier in the enclave
+today. See [What the enclave checks before it signs](docs/ARCHITECTURE.md#what-the-enclave-checks-before-it-signs).
+
+Calls to Privy and AWS are made over HTTPS that ends inside the enclave, so the host cannot
+read them. Requests coming in to the enclave pass through the host as plain HTTP.
+
+![The router calling the signing service and the user service, the signing service asking the user service for a wallet, and both of them calling Privy through the one Privy service](docs/diagrams/services.png)
 
 ## Components
 
-### 1. Privy Signer
-The Privy Signer handles the actual signing of transactions after they have been verified. It:
-- Sends transaction signature requests to Privy's backend via secure HTTPS
-- Manages session keys for delegated signing
-- Ensures signed transactions match verified parameters
+The enclave is a router in front of three services, all under `privy-signer/`:
 
-### 2. Transaction Verifier
-The Transaction Verifier implements safety checks and validates transactions against user-defined rules:
-- Verifies transaction traits to ensure user interests are protected
-- Implements safeguards to guard user funds
-- Retrieves up-to-date blockchain information through RPC feeds (HTTPS)
-- Validates transaction parameters against strategy constraints
+| Package | What it is |
+|---|---|
+| `users` | The user service. It reads users, keeps the user cache, checks which wallets a user holds and creates the ones they are owed. |
+| `signing` | The signing service. It verifies the caller, asks the user service for the wallet a request names, and has the Privy service sign with it. |
+| `privy` | The Privy service. It wraps every call to Privy's API, and the other two services use it. |
+
+Each service is an interface, and the router and the services reach each other only through
+those interfaces. See [Services](docs/ARCHITECTURE.md#services) in the architecture page.
 
 ## API Endpoints
 
 Full request and response shapes, including the HMAC preimages and error table, are in
-[API.md](API.md). The summary below is the route list.
+[docs/API.md](docs/API.md). The summary below is the route list.
 
 ### Health Check
 - **GET** `/api/v1/health/ping` - Health check endpoint for service availability
 
 ### User Management
-- **GET** `/api/v1/user` - Retrieve the authenticated Privy user
-- **POST** `/api/v1/user/wallet` - Provision an additional delegated EVM wallet for the authenticated user
+- **GET** `/api/v1/user` - Retrieve the authenticated Privy user, creating any of their four wallets that is missing
 
-#### Wallet provisioning
+#### Wealth plan wallets
 
-A user may hold several delegated EVM wallets — one per pot of money, so balances
-and PnL can be tracked apart. `POST /api/v1/user/wallet` provisions one and returns
-it as a linked account:
+A user holds more than one delegated wallet on a chain — one per pot of money, so
+balances and PnL can be tracked apart. Besides their own wallet, every user is given a
+`wealth_plan` wallet on Ethereum and one on Solana. `GET /api/v1/user` creates them and
+returns each as a linked account. There is no separate route for them.
 
 ```jsonc
-// request                          // response: 200, the wallet
-{ "purpose": "wealth_plan" }        { "id": "...", "type": "wallet", "address": "0x...",
-                                      "chain_type": "ethereum", "wallet_index": 1,
-                                      "delegated": true, "external_id": "<subject>-wealth_plan" }
+{ "id": "...", "type": "wallet", "address": "0x...",
+  "chain_type": "ethereum", "wallet_index": 1,
+  "delegated": true, "external_id": "<subject>-wealth_plan" }
 ```
 
-Wallets are named by **purpose, not HD index**. Privy's server API treats
+Wallets are named by **tag, not HD index**. Privy's server API treats
 `wallet_index` as read-only on the wallet it returns — only the client SDK can pin
-an index — so an index in the request would name something the enclave cannot
-honour. A purpose maps to a stable Privy `external_id` of `<privy DID subject>-<purpose>`,
-which is what identifies the wallet on any later call. Purposes are lowercase
-`[a-z][a-z0-9_-]{0,31}`; the charset is narrower than it looks because the purpose
-becomes part of the external ID, which Privy restricts to `[a-zA-Z0-9_-]`.
+an index — so an index would name something the enclave cannot honour. The tag is a
+stable Privy `external_id`: `<privy DID subject>-wealth_plan` on Ethereum, and the same
+with `-solana` after it on Solana. It is what identifies the wallet on any later call.
 
 The wallet is created on Privy's **wallet API** (`POST /v1/wallets`), with `owner` set
 to the user and the enclave's key quorum attached as an `additional_signer`:
@@ -81,8 +88,8 @@ request that can be retried away — it is a second address that may already hav
 received money, with no way to tell which one the user's funds went to. Four
 guards stack, so none has to be perfect on its own:
 
-1. a singleflight group keyed on the external ID collapses concurrent callers
-   within an enclave into a single create;
+1. requests for one user take turns within an enclave, so a second request finds the
+   wallets the first one made;
 2. the create is skipped when the user already holds a wallet with that external ID;
 3. the wallet is looked up directly as `GET /v1/wallets/ext_wal_<external_id>`, which
    answers whether one exists regardless of what the user record shows;
@@ -156,7 +163,6 @@ Three assertions guard every wallet before it is returned or signed with:
 ### Ethereum Signing
 - **POST** `/api/v1/user/signer/eth/secp256k1Sign` - User-authenticated raw-hash signature generation
 - **POST** `/api/v1/axal/signer/eth/secp256k1Sign` - HMAC-authenticated Axal raw-hash signature generation
-- **POST** `/api/v1/axal/signer/eth/personalSign` - HMAC-authenticated EIP-191 personal message signing
 
 #### Wallet selection
 
@@ -184,14 +190,6 @@ Anyone able to modify a request body in flight therefore cannot redirect a
 signature to another of the user's wallets: changing the address invalidates
 the signature, and stripping it leaves an HMAC that does not verify.
 
-The Axal `personalSign` route is provider-neutral. It accepts the `utf-8` and
-`hex` encodings supported by Privy, requires a provider-independent purpose,
-and verifies the requested wallet as described above. The HMAC covers the
-method, purpose, encoding, wallet, SHA-256 message digest, and Privy ID. Raw
-messages and signatures are not logged. Callers are responsible for applying
-any use-case-specific message or challenge validation before requesting a
-signature.
-
 #### Caching
 
 User records are cached for **2 hours** and the signing path resolves wallet addresses out
@@ -203,7 +201,7 @@ Two properties keep the longer TTL honest:
 - **Creation writes the record back, it does not evict it.** Provisioning a wallet folds
   the create response into the cached user before returning `200`, so a caller that
   provisions a wallet and immediately signs with it finds the wallet already there. The
-  merge works on a copy: `GetUser` hands back a shallow copy whose `LinkedAccounts` slice
+  merge works on a copy: the user service hands back a shallow copy whose `LinkedAccounts` slice
   still shares a backing array with the cached entry, so merging in place would mutate the
   cache underneath other readers.
 - **Reads do not extend the TTL.** `ttlcache` refreshes an item on every read unless
@@ -214,6 +212,30 @@ Note that delegation state is cached with everything else, so revoking a wallet'
 delegation can take up to the TTL to be reflected here. That is a staleness window, not an
 authorization hole: Privy enforces the signer quorum at RPC time, so a revoked wallet is
 refused there regardless of what the enclave believes.
+
+### Solana Signing
+- **POST** `/api/v1/user/signer/solana/signTransaction` - User-authenticated Solana transaction signing
+- **POST** `/api/v1/axal/signer/solana/signTransaction` - HMAC-authenticated Axal Solana transaction signing
+
+Both sign a base64 serialized transaction with the user's delegated Solana wallet and return
+it signed; neither broadcasts it. The wallet is named by `wallet_address`, as on the Ethereum
+routes, with one difference that matters: a Solana address is base58 and **case sensitive**,
+so it is compared exactly and is not lowercased in the HMAC preimage. That preimage is
+otherwise the `secp256k1Sign` one, with the base64 transaction where the hash is:
+
+```
+transaction + ":" + privyId + ":" + walletAddress
+```
+
+Backend integration notes, with a worked HMAC example, are in [docs/SOLANA_BACKEND.md](docs/SOLANA_BACKEND.md).
+
+`GET /api/v1/user` provisions all four of a user's wallets before it answers, each with the
+enclave's key quorum attached: an Ethereum and a Solana wallet, and a `wealth_plan` wallet on
+each chain. The wealth plan wallets carry an `external_id` and the others do not, which is how
+a caller tells them apart. If any wallet cannot be created the call fails, and calling it again
+creates only what is still missing. The signing routes never create a wallet: a request for a
+user who has no wallet on the route's chain is refused, so call `GET /api/v1/user` for a user
+first. See [docs/API.md](docs/API.md#get-apiv1user).
 
 ### Attestation
 - **GET** `/api/v1/attest/bytes/:nonce` - Get attestation bytes for verification
@@ -227,14 +249,14 @@ refused there regardless of what the enclave believes.
 - Cryptographic attestation proves enclave integrity
 
 ### Secure Communication
-- All external requests use HTTPS with end-to-end encryption
-- Host cannot intercept or modify communication with Privy backend
-- RPC connections to blockchain networks are secured via TLS
+- Calls to Privy and AWS Secrets Manager use TLS that ends inside the enclave
+- The host carries that traffic and cannot read or modify it
+- Requests coming in to the enclave pass through the host as plain HTTP, so the host can read them
 
-### Transaction Verification
-- Every transaction is verified against user-defined safety rules
-- Safeguards prevent malicious or unauthorized transactions
-- Real-time blockchain state validation through secure RPC feeds
+### What is checked before signing
+- The caller: a Privy JWT on the user routes, an HMAC on the Axal routes
+- The wallet: it must be one Privy lists under that user, with Axal's key quorum attached, on the chain the route is for
+- Not the transaction: what is being signed is not inspected
 
 ## Usage
 
@@ -243,9 +265,12 @@ The enclave runs as a service within the TEE and communicates with the host via 
 ### Request Flow
 1. Requester sends request to host
 2. Host proxies request to enclave via VSOCK
-3. Enclave verifies transaction against user rules
-4. If approved, enclave signs transaction via Privy
-5. Response is returned through the same path
+3. Enclave verifies the caller's JWT or HMAC
+4. Enclave checks that the wallet the request names is that user's and can be signed with
+5. Enclave has Privy sign, and the response is returned through the same path
+
+The steps are set out in full under
+[Life of a signing request](docs/ARCHITECTURE.md#life-of-a-signing-request).
 
 ## Development
 
@@ -254,14 +279,14 @@ The enclave runs as a service within the TEE and communicates with the host via 
 - Go development environment
 - Access to Privy signing infrastructure
 
-### Building
+### Building and deploying
 ```bash
-# Build the docker
-./docker-build.sh
-
-# Run on nitro enabled server
-./run.sh
+# On a Nitro-enabled instance, with the host already running
+./enclave-scripts/deploy.sh dev        # or staging, or prod
 ```
+
+The full steps, and what differs between dev, staging and prod, are under
+[Deploying](../README.md#deploying) in the repository README.
 
 ## Attestation
 

@@ -1,0 +1,165 @@
+// GET /user for a user from before Solana: they hold an eth wallet and an eth wealth plan
+// wallet, and no Solana wallet. Only what is missing is created.
+// Render with ./render.sh
+//
+// How it is laid out: each participant is a column of small points joined by a dotted
+// lifeline. Each message is an edge between two points on the same row. A message that
+// points left is written left to right with dir=back, so the columns keep their order.
+// A message that passes over a lifeline is drawn in pieces, so that it runs straight.
+//
+// Columns: c Caller, r Router, u User service, p Privy.
+//
+// To add a step, add a row: one point per participant, a link in each lifeline, a
+// rank=same line, and the message. A label grows upward from its arrow, so a row that
+// follows a box, or whose label has more than one line, needs minlen on the first
+// column's lifeline link above it.
+
+digraph wallets_existing_eth_user {
+    rankdir  = TB
+    bgcolor  = white
+    ranksep  = 0.38
+    nodesep  = 0.90
+
+    node [fontname="Helvetica", fontsize=12]
+    edge [fontname="Helvetica", fontsize=10.5]
+
+    // Participants.
+    node [shape=box, style="rounded,filled", fillcolor="#eef2f8", color="#555555", margin="0.22,0.10"]
+    c0 [label="Caller\n(through the host)"]
+    r0 [label="Router", fillcolor="#eef7ee", color="#3d7a3d"]
+    u0 [label="User service", fillcolor="#eef7ee", color="#3d7a3d"]
+    p0 [label="Privy\n(through the Privy service)"]
+    { rank=same; c0 -> r0 -> u0 -> p0 [style=invis] }
+
+    // Rows. A point is a place on a lifeline where a message starts or ends.
+    node [shape=point, width=0.02, height=0.02, color="#9a9a9a", label=""]
+    c1; c2; c3; c4; c5; c6; c7; c8; c9; c10; c11; c12; c13; c14; c15; c16; c17; c18; c19
+    r1; r3; r4; r5; r6; r7; r8; r9; r10; r11; r12; r13; r14; r15; r16; r17; r18; r19
+    u1; u2; u3; u5; u6; u8; u9; u10; u11; u13; u14; u15; u16; u18; u19
+    p1; p2; p3; p4; p5; p6; p7; p8; p9; p10; p11; p12; p13; p14; p15; p16; p17; p18; p19
+
+    // Work a participant does on its own, drawn as a box on its lifeline.
+    node [shape=box, style="filled", fillcolor="#fff8e1", color="#b08a2e", margin="0.14,0.07", fontsize=10.5]
+    r2 [label="verify the JWT"]
+    u4 [label="not in the cache:\ntake this user's lock"]
+    u7 [label="the eth wallet is on the record: not created.\nThe Solana wallet is missing."]
+    u12 [label="the eth wealth plan wallet exists:\nkept as it is, not created"]
+    u17 [label="write the record with all four wallets\nto the cache, and give the lock back"]
+
+    // Lifelines. The first column carries the extra room some rows need above them.
+    edge [arrowhead=none, style=dotted, color="#9a9a9a", weight=100]
+    c0 -> c1 [minlen=2]
+    c1 -> c2
+    c2 -> c3 [minlen=2]
+    c3 -> c4 [minlen=2]
+    c4 -> c5 [minlen=2]
+    c5 -> c6
+    c6 -> c7 [minlen=2]
+    c7 -> c8 [minlen=2]
+    c8 -> c9
+    c9 -> c10 [minlen=2]
+    c10 -> c11 [minlen=2]
+    c11 -> c12 [minlen=2]
+    c12 -> c13 [minlen=2]
+    c13 -> c14
+    c14 -> c15 [minlen=2]
+    c15 -> c16
+    c16 -> c17 [minlen=2]
+    c17 -> c18 [minlen=2]
+    c18 -> c19
+    r0 -> r1
+    r1 -> r2
+    r2 -> r3
+    r3 -> r4
+    r4 -> r5
+    r5 -> r6
+    r6 -> r7
+    r7 -> r8
+    r8 -> r9
+    r9 -> r10
+    r10 -> r11
+    r11 -> r12
+    r12 -> r13
+    r13 -> r14
+    r14 -> r15
+    r15 -> r16
+    r16 -> r17
+    r17 -> r18
+    r18 -> r19
+    u0 -> u1
+    u1 -> u2
+    u2 -> u3
+    u3 -> u4
+    u4 -> u5
+    u5 -> u6
+    u6 -> u7
+    u7 -> u8
+    u8 -> u9
+    u9 -> u10
+    u10 -> u11
+    u11 -> u12
+    u12 -> u13
+    u13 -> u14
+    u14 -> u15
+    u15 -> u16
+    u16 -> u17
+    u17 -> u18
+    u18 -> u19
+    p0 -> p1
+    p1 -> p2
+    p2 -> p3
+    p3 -> p4
+    p4 -> p5
+    p5 -> p6
+    p6 -> p7
+    p7 -> p8
+    p8 -> p9
+    p9 -> p10
+    p10 -> p11
+    p11 -> p12
+    p12 -> p13
+    p13 -> p14
+    p14 -> p15
+    p15 -> p16
+    p16 -> p17
+    p17 -> p18
+    p18 -> p19
+
+    { rank=same; c1; r1; u1; p1 }
+    { rank=same; c2; r2; u2; p2 }
+    { rank=same; c3; r3; u3; p3 }
+    { rank=same; c4; r4; u4; p4 }
+    { rank=same; c5; r5; u5; p5 }
+    { rank=same; c6; r6; u6; p6 }
+    { rank=same; c7; r7; u7; p7 }
+    { rank=same; c8; r8; u8; p8 }
+    { rank=same; c9; r9; u9; p9 }
+    { rank=same; c10; r10; u10; p10 }
+    { rank=same; c11; r11; u11; p11 }
+    { rank=same; c12; r12; u12; p12 }
+    { rank=same; c13; r13; u13; p13 }
+    { rank=same; c14; r14; u14; p14 }
+    { rank=same; c15; r15; u15; p15 }
+    { rank=same; c16; r16; u16; p16 }
+    { rank=same; c17; r17; u17; p17 }
+    { rank=same; c18; r18; u18; p18 }
+    { rank=same; c19; r19; u19; p19 }
+
+    // Messages. Solid is a request, dashed is its answer, red is an answer that is an error.
+    edge [arrowhead=normal, arrowtail=normal, arrowsize=0.8, style=solid, color="#333333", weight=1]
+
+    c1 -> r1 [label="GET /user,\nauth header"]
+    r3 -> u3 [label="GetUser(user)"]
+    u5 -> p5 [label="read the user"]
+    u6 -> p6 [label="the user, with their eth wallets", style=dashed, dir=back]
+    u8 -> p8 [label="create the first wallet on Solana\n(one call)"]
+    u9 -> p9 [label="the Solana wallet", style=dashed, dir=back]
+    u10 -> p10 [label="look up each wealth plan wallet by its tag\n(two calls, at the same time)"]
+    u11 -> p11 [label="Ethereum: the wallet they already have.\nSolana: 404", style=dashed, dir=back]
+    u13 -> p13 [label="create the Solana wealth plan wallet\n(one call)"]
+    u14 -> p14 [label="the wallet", style=dashed, dir=back]
+    u15 -> p15 [label="read the user again,\nfor the new wallets' indexes"]
+    u16 -> p16 [label="the user", style=dashed, dir=back]
+    r18 -> u18 [label="the user, with four wallets", style=dashed, dir=back]
+    c19 -> r19 [label="200, the user", style=dashed, dir=back]
+}
