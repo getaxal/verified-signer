@@ -34,7 +34,7 @@ digraph system_context {
             margin    = 16
 
             router [label="router\nvsock 50003"]
-            signer [label="privy-signer"]
+            signer [label="privy-signer\nuser, signing and\nPrivy services"]
             attest [label="attestation"]
         }
     }

@@ -72,11 +72,37 @@ The Solana routes follow the same rules with a Solana address — see
 
 ## GET /api/v1/user
 
-Returns the authenticated Privy user. Creates the user's first embedded wallet if they do
-not have one, so it is safe to call at signup. It then does the same for a Solana wallet —
-see [Solana wallets](#solana-wallets) for when that wallet can be missing from the response.
+Returns the authenticated Privy user with all of their wallets. It is safe to call at signup,
+and safe to call again.
 
 **Auth:** user Privy JWT.
+
+### The four wallets
+
+Every user is owed four wallets. This route creates whichever are missing before it answers,
+so a `200` always carries all four.
+
+| Wallet | Chain | `external_id` in the response |
+|---|---|---|
+| The user's eth wallet | `ethereum` | None |
+| The user's Solana wallet | `solana` | None |
+| The eth wealth plan wallet | `ethereum` | `<privy DID subject>-wealth_plan` |
+| The Solana wealth plan wallet | `solana` | `<privy DID subject>-wealth_plan-solana` |
+
+**Telling them apart.** A wealth plan wallet carries an `external_id`. The user's own wallet on
+a chain carries none. Match on `chain_type` and `external_id`, not on the order of
+`linked_accounts` or on `wallet_index`.
+
+**If a wallet cannot be created, the call fails.** It returns the error from the create:
+Privy's own status and message, or `500`. No user is returned. The wallets that were created
+are kept, so calling again creates only what is still missing.
+
+**Calling it twice is safe.** Requests for one user take turns inside the enclave. A second
+call that arrives while the first is still creating wallets waits for it and returns the same
+wallets. It never creates a second one.
+
+One case returns `200` without a delegated Solana wallet: a user who already holds a Solana
+wallet made without the enclave's signer. See [Solana wallets](#solana-wallets).
 
 ### Response `200`
 
@@ -109,6 +135,15 @@ see [Solana wallets](#solana-wallets) for when that wallet can be missing from t
       "chain_type": "solana",
       "wallet_index": 0,
       "delegated": true
+    },
+    {
+      "id": "tz9w3r7y1u5i2o8p",
+      "type": "wallet",
+      "address": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+      "chain_type": "solana",
+      "wallet_index": 1,
+      "delegated": true,
+      "external_id": "cm00000000000000000001-wealth_plan-solana"
     }
   ],
   "mfa_methods": [],
@@ -130,6 +165,10 @@ between both kinds, so filter on `chain_type` before treating an entry as a wall
 ## POST /api/v1/user/wallet
 
 Provisions an additional delegated EVM wallet for the authenticated user and returns it.
+
+`GET /api/v1/user` now provisions the `wealth_plan` wallets itself, on both chains. This route
+is kept for callers that still use it: asking it for `wealth_plan` returns the same eth wallet
+`GET /api/v1/user` reports. It creates eth wallets only.
 
 **Auth:** user Privy JWT.
 
@@ -178,7 +217,7 @@ received money. Four guards stack, so none has to be perfect alone:
 
 | Guard | Covers | Scope |
 |---|---|---|
-| Singleflight on the external id | Concurrent callers collapse into one create | This enclave |
+| One request per user at a time | A second request for the same purpose waits, then finds the wallet the first one made | This enclave |
 | Read-before-create | The user already holds a wallet with that external id | This enclave |
 | `GET /v1/wallets/ext_wal_<external_id>` | A wallet exists under the external id, whatever the user record shows | Across instances |
 | `privy-idempotency-key` + unique `external_id` | Retries this process never sees | Across instances |
@@ -382,42 +421,45 @@ requesting a signature. Raw messages and signatures are not logged.
 
 ## Solana wallets
 
-Each user has one delegated Solana wallet: their Privy embedded wallet on `solana`, with the
-enclave's key quorum attached as an additional signer. It appears in `linked_accounts` with
-`chain_type: "solana"` and `delegated: true`.
+Each user has two delegated Solana wallets, both with the enclave's key quorum attached as an
+additional signer:
+
+| Wallet | What it is | How it appears in `linked_accounts` |
+|---|---|---|
+| The user's Solana wallet | Their Privy embedded wallet on `solana` | `chain_type: "solana"`, `delegated: true`, no `external_id` |
+| The Solana wealth plan wallet | An additional wallet, named by its tag | `chain_type: "solana"`, `delegated: true`, `external_id: "<privy DID subject>-wealth_plan-solana"` |
 
 ### Provisioning
 
-`GET /api/v1/user` creates the wallet when the user holds no embedded Solana wallet, through
+`GET /api/v1/user` creates both. The user's Solana wallet is created through
 `POST /v1/users/{user_id}/wallets` with `chain_type: "solana"` and the quorum in
-`additional_signers`. There is no separate route to call.
+`additional_signers`. The wealth plan wallet is created the way the eth one is, through
+`POST /v1/wallets` with the user as owner. There is no separate route to call.
 
-**Eth signing never waits on this.** Every route that reads a user provisions the wallets they
-are owed, so an existing user gets a Solana wallet the first time any route touches them after
-this ships. But a route waits only for the chain it needs. The other chain's wallet is created
-in the background, and the request is answered without it:
+**Only `GET /api/v1/user` creates them.** An existing user gets both the first time
+`GET /api/v1/user` is called for them after this ships.
 
 | Route | A missing eth wallet is | A missing Solana wallet is |
 |---|---|---|
-| `GET /api/v1/user` | Created and waited for | Created and waited for |
-| `POST /api/v1/user/wallet` | Created and waited for | Created in the background |
-| eth signing routes | Created and waited for | Created in the background |
-| Solana signing routes | Created in the background | Created and waited for |
+| `GET /api/v1/user` | Created before the response | Created before the response |
+| `POST /api/v1/user/wallet` | Created before the response | Left alone |
+| eth signing routes | Not created. The request is refused with `400`. | Left alone |
+| Solana signing routes | Left alone | Not created. The request is refused with `400`. |
 
-So an eth signature starts a Solana wallet's creation for a user who has none, and does not
-wait for it, nor for one already being created for the same user. The same holds the other
-way round. `GET /api/v1/user` waits for both, because its response is where a caller learns the
-addresses. A user who is owed both has them created at the same time, so the first call for a
-new user takes about as long as one create, not two.
+**Signing routes never create a wallet.** An eth signature therefore never waits while a Solana
+wallet is created, or the other way round. A caller needs a wallet's address before it can
+sign with it, and `GET /api/v1/user` is the only route that returns one, so call it for a user
+before their first signature.
 
-**A user can come back without one, and that is not an error.** `GET /api/v1/user` returns the
-user's eth wallets in the same response, so a Solana create that fails is logged and the read
-succeeds. Two cases produce a response with no delegated Solana wallet:
+**A Solana wallet that cannot be created fails `GET /api/v1/user`.** The call returns the
+create's error and no user. Call it again: the wallets that were created are kept, and only
+the missing one is asked for.
 
-| Case | What happens next |
+**One case returns `200` with no delegated Solana wallet of the user's own:**
+
+| Case | What happens |
 |---|---|
-| The create failed (Privy error, timeout) | The create is not attempted again for **1 minute**, whichever route started it. After that, the next request for the user retries it. The user record keeps its normal 2 hour lifetime throughout, so eth signing is not sent back to Privy in the meantime. |
-| The user already holds an embedded Solana wallet **without** the quorum attached (`delegated: false`) | Nothing is created, and nothing is retried. Privy's create is a no-op for a chain type the user already holds, and attaching a signer to an existing wallet needs its owner's authorization — so the user has to delegate it from their own client. Once they do, signing works at once (see below), without waiting for the cache. |
+| The user already holds an embedded Solana wallet **without** the quorum attached (`delegated: false`) | Nothing is created in its place, and nothing is retried. Privy's create does nothing for a chain type the user already holds, and attaching a signer to an existing wallet needs its owner's authorization, so the user has to delegate it from the client app. Once they have, signing works straight away. Their Solana wealth plan wallet is still created, because it is a new wallet. |
 
 A wallet the user linked from outside, such as Phantom, is not an embedded wallet. Privy does
 not hold its key, so it is never signed with and does not stop an embedded one being created.
@@ -597,7 +639,8 @@ test, so it changes only if the preimage does.
 | `400` | `purpose is invalid` | The purpose cannot form a valid Privy external id. |
 | `400` | `requested wallet is not a delegated eth wallet for this user` | The address is unknown, undelegated, on another chain, or belongs to a different user. |
 | `400` | `requested wallet is not a delegated solana wallet for this user` | The same, on a Solana route — including an address that differs from the user's wallet only in case, and a user whose Solana wallet has not been delegated. |
-| `500` | `Internal Server Error` | Privy call failed, a created eth wallet came back undelegated, or Privy answered a Solana signing request without a signed transaction. |
+| `500` | `Internal Server Error` | Privy call failed, a created wallet came back undelegated, or Privy answered a Solana signing request without a signed transaction. |
+| Privy's status | Privy's message | `GET /api/v1/user` could not create one of the user's four wallets. Call it again. |
 
 A rejected signing request never produces a signature — there is no partial success and no
 substitute wallet.

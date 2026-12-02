@@ -36,15 +36,22 @@ entry with `chain_type: "solana"` and `delegated: true`:
 
 Two things to know:
 
-- **The wallet is created by this call.** A user with no Solana wallet gets one when
-  `GET /api/v1/user` is called for them, and the call waits for it, so the response carries
-  it. That includes existing users, once this ships. Other routes, eth signing among them,
-  also start creating it for a user who has none, but in the background and without waiting.
+- **The wallet is created by this call, and only by this call.** A user with no Solana wallet
+  gets one when `GET /api/v1/user` is called for them, and the response carries it. That
+  includes existing users, once this ships. No other route creates it: a Solana signing
+  request for a user who has no Solana wallet is refused. So call `GET /api/v1/user` for a
+  user before their first Solana signature.
+- **There are two Solana wallets in the response.** The user's own Solana wallet has no
+  `external_id`. The Solana wealth plan wallet has
+  `external_id: "<privy DID subject>-wealth_plan-solana"`. Pick by `external_id`, not by
+  position in the list.
 - **This route takes the user's Privy JWT.** No HMAC route returns a user's wallets, so store
   the Solana address the same way you store the eth one.
 
-A user can come back with no delegated Solana wallet. See
-[When there is no Solana wallet](#when-there-is-no-solana-wallet).
+The call fails if a wallet could not be created. See
+[When a Solana wallet cannot be created](#when-a-solana-wallet-cannot-be-created). One kind of
+user comes back with no delegated Solana wallet of their own. See
+[When there is no Solana wallet of the user's own](#when-there-is-no-solana-wallet-of-the-users-own).
 
 ## 2. Sign on Axal's initiative
 
@@ -157,22 +164,28 @@ Solana wallets. The response is the same.
 }
 ```
 
-## When there is no Solana wallet
+## When a Solana wallet cannot be created
 
-`GET /api/v1/user` can succeed and still return no delegated Solana wallet. Creating the
-wallet is not allowed to fail the read, because the same response carries the user's eth
-wallets. There are two cases:
+`GET /api/v1/user` fails if it cannot create one of the user's wallets, on either chain. It
+returns the create's error (Privy's status and message, or `500`) and no user.
+
+Call it again. The wallets that were created are kept, so the next call asks Privy only for
+the one that is still missing.
+
+## When there is no Solana wallet of the user's own
+
+One case returns `200` with no delegated Solana wallet that is the user's own:
 
 | What you see | Why | What to do |
 |---|---|---|
-| No `solana` entry in `linked_accounts` | The create at Privy failed. | Read the user again after a minute. The enclave retries the create then. |
-| A `solana` entry with `delegated: false` | The user already had a Solana wallet, made without the enclave's signer attached. The enclave cannot attach it. | The user has to delegate the wallet from the client app. Once they have, signing works straight away. |
+| A `solana` entry with `delegated: false` and no `external_id` | The user already had a Solana wallet, made without the enclave's signer attached. The enclave cannot attach it. | The user has to delegate the wallet from the client app. Once they have, signing works straight away. |
 
-In both cases a Solana signing request for that user is rejected with `400` and
-`requested wallet is not a delegated solana wallet for this user`.
+A Solana signing request with that wallet is rejected with `400` and
+`requested wallet is not a delegated solana wallet for this user`. The user's Solana wealth
+plan wallet is still created and can be signed with.
 
-Eth signing is not held up by any of this. An eth signing request for a user with no Solana
-wallet starts creating one in the background, and is answered without waiting for it.
+Eth signing is not affected by any of this. Signing routes never create a wallet, so an eth
+signature does not wait on a Solana wallet being created.
 
 ## Errors
 

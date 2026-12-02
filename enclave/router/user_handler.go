@@ -3,13 +3,12 @@ package router
 import (
 	"net/http"
 
-	privysigner "github.com/getaxal/verified-signer/enclave/privy-signer"
 	privydata "github.com/getaxal/verified-signer/enclave/privy-signer/data"
 	"github.com/gin-gonic/gin"
 	log "github.com/sirupsen/logrus"
 )
 
-func GetUserHandler(c *gin.Context) {
+func (api *API) GetUserHandler(c *gin.Context) {
 	auth := c.GetHeader("auth") // auth for this request is privy jwt
 
 	if auth == "" {
@@ -21,13 +20,13 @@ func GetUserHandler(c *gin.Context) {
 		return
 	}
 
-	privyId, httpErr := privysigner.PrivyCli.ValidateUserAuthForSigningRequest(auth)
+	privyId, httpErr := api.Auth.User(auth)
 	if httpErr != nil {
 		c.JSON(httpErr.Code, httpErr.Message)
 		return
 	}
 
-	user, httpErr := privysigner.PrivyCli.GetUser(privyId)
+	user, httpErr := api.Users.GetUser(privyId)
 	if httpErr != nil {
 		c.JSON(httpErr.Code, httpErr.Message)
 		return
@@ -41,7 +40,7 @@ func GetUserHandler(c *gin.Context) {
 // Identified by purpose rather than HD index: Privy's server API treats wallet_index as
 // read-only, so an index in the request would name something we cannot pin. Repeat calls
 // for the same purpose return the wallet the user already has.
-func CreateUserWalletHandler(c *gin.Context) {
+func (api *API) CreateUserWalletHandler(c *gin.Context) {
 	auth := c.GetHeader("auth") // auth for this request is privy jwt
 
 	if auth == "" {
@@ -53,7 +52,7 @@ func CreateUserWalletHandler(c *gin.Context) {
 		return
 	}
 
-	privyId, httpErr := privysigner.PrivyCli.ValidateUserAuthForSigningRequest(auth)
+	privyId, httpErr := api.Auth.User(auth)
 	if httpErr != nil {
 		c.JSON(httpErr.Code, httpErr.Message)
 		return
@@ -72,7 +71,7 @@ func CreateUserWalletHandler(c *gin.Context) {
 		return
 	}
 
-	wallet, httpErr := privysigner.PrivyCli.CreateUserWallet(privyId, walletReq.Purpose)
+	wallet, httpErr := api.Users.CreateWallet(privyId, walletReq.Purpose)
 	if httpErr != nil {
 		log.Errorf("Create user wallet API error: %v", httpErr.Message.Message)
 		c.JSON(httpErr.Code, httpErr.Message)

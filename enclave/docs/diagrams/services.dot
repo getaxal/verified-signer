@@ -1,0 +1,43 @@
+// The three services inside the enclave, and the interface each
+// arrow goes through.
+// Render with ./render.sh
+
+digraph services {
+    rankdir  = TB
+    bgcolor  = white
+    fontname = "Helvetica"
+    fontsize = 13
+    nodesep  = 0.80
+    ranksep  = 0.75
+
+    node [shape=box, style="rounded,filled", fillcolor=white, color="#555555",
+          fontname="Helvetica", fontsize=12, margin="0.22,0.14"]
+    edge [fontname="Helvetica", fontsize=10.5, color="#555555", arrowsize=0.8]
+
+    router [label="router\nroutes and handlers"]
+
+    subgraph cluster_services {
+        label     = "privy-signer"
+        labeljust = l
+        style     = "rounded,filled"
+        fillcolor = "#eef7ee"
+        color     = "#3d7a3d"
+        margin    = 18
+
+        signing [label="Signing service\n\nverifies the caller\nsigns with the named wallet\nkeeps no state"]
+        users   [label="User service\n\nuser cache\nchecks a user's wallets\ncreates the ones that are missing"]
+        client  [label="Privy service\n\nevery call to Privy\none method per endpoint", fillcolor="#eef2f8"]
+
+        { rank = same; signing; users }
+    }
+
+    privy [label="api.privy.io"]
+
+    // Each label is the interface the call goes through.
+    router  -> signing [label="  signing.Service\n  the signing routes"]
+    router  -> users   [label="  users.Service\n  GetUser, CreateWallet"]
+    signing -> users   [label="  users.Service\n  DelegatedWallet", constraint=false]
+    signing -> client  [label="  privy.Service\n  the signing calls"]
+    users   -> client  [label="  privy.Service\n  users and wallets"]
+    client  -> privy   [label="  HTTPS, through the host", color="#2f5fa8", fontcolor="#2f5fa8"]
+}

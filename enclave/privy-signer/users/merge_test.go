@@ -1,4 +1,4 @@
-package privysigner
+package users
 
 import (
 	"testing"
@@ -201,4 +201,39 @@ func TestMergeLinkedAccounts(t *testing.T) {
 			t.Fatalf("len(LinkedAccounts) = %d, want 1", len(user.LinkedAccounts))
 		}
 	})
+}
+
+// A record handed out earlier must never change underneath whoever holds it. A merge returns
+// a new record and leaves the one it started from exactly as it was, both where it refreshes
+// a wallet and where it adds one.
+func TestWithAccounts_LeavesTheRecordItStartsFromUnchanged(t *testing.T) {
+	undelegated := data.LinkedAccount{WalletID: "w0", Type: "wallet", Address: "0xaaa1", ChainType: "ethereum"}
+
+	// Room to spare, as a slice decoded from JSON often has. Appending to it in place would
+	// write into storage the earlier record shares.
+	accounts := make([]data.LinkedAccount, 1, 4)
+	accounts[0] = undelegated
+
+	before := &data.PrivyUser{PrivyID: "did:privy:u1", LinkedAccounts: accounts}
+
+	after := withAccounts(before, []*data.LinkedAccount{
+		{WalletID: "w0", Type: "wallet", Address: "0xaaa1", ChainType: "ethereum", Delegated: true},
+		{WalletID: "w1", Type: "wallet", Address: "0xbbb2", ChainType: "ethereum", Delegated: true},
+	})
+
+	if len(after.LinkedAccounts) != 2 || !after.LinkedAccounts[0].Delegated {
+		t.Fatalf("merged record = %+v, want w0 refreshed and w1 added", after.LinkedAccounts)
+	}
+
+	if len(before.LinkedAccounts) != 1 {
+		t.Fatalf("the earlier record now has %d accounts, want 1", len(before.LinkedAccounts))
+	}
+	if before.LinkedAccounts[0] != undelegated {
+		t.Errorf("the earlier record's wallet was changed in place: %+v", before.LinkedAccounts[0])
+	}
+
+	// Past the end of the earlier record, in the storage it would share with an in-place append.
+	if spare := before.LinkedAccounts[:2][1]; spare != (data.LinkedAccount{}) {
+		t.Errorf("the merge wrote %+v into storage the earlier record owns", spare)
+	}
 }

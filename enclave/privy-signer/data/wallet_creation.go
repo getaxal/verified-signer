@@ -60,6 +60,28 @@ func WalletExternalID(privyId string, purpose string) (string, error) {
 	return externalID, nil
 }
 
+// The suffix that marks a purpose wallet's external id as the solana one.
+//
+// Privy keeps external ids unique per app, so a user's wallets for one purpose on two chains
+// cannot share an id. The eth wallet keeps the plain form, which is the one wallets created
+// before solana existed already carry and which Privy does not let us change.
+const solanaExternalIDSuffix = "-solana"
+
+// Derives the Privy external id for one of a user's purpose-built wallets on a chain.
+//
+// An eth wallet is `<DID subject>-<purpose>`. A solana wallet is the same with `-solana`
+// after it.
+func WalletExternalIDOn(privyId string, purpose string, chainType string) (string, error) {
+	switch chainType {
+	case ChainTypeEthereum:
+		return WalletExternalID(privyId, purpose)
+	case ChainTypeSolana:
+		return WalletExternalID(privyId, purpose+solanaExternalIDSuffix)
+	default:
+		return "", fmt.Errorf("no external id form for chain %q", chainType)
+	}
+}
+
 // Reports whether an external id is one this enclave would have assigned to the given user.
 //
 // This is an ownership check, not a formatting check. A wallet created on Privy's wallet API

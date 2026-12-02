@@ -24,8 +24,10 @@ const (
 func newTestRouter() *gin.Engine {
 	gin.SetMode(gin.TestMode)
 
+	// No services: a request that reaches one is a nil dereference, which is the point of the
+	// tests that check a bad request is answered before it gets that far.
 	r := gin.New()
-	initRoutes(r)
+	initRoutes(r, &API{})
 
 	return r
 }
@@ -70,7 +72,7 @@ func TestSolanaSigningRoutesRequireAuth(t *testing.T) {
 }
 
 // A request that fails validation is answered before the signer is involved at all. These run
-// with no Privy client configured, so reaching it would be a nil dereference, not a 400.
+// with no services configured, so reaching one would be a nil dereference, not a 400.
 func TestSolanaSigningRoutesRejectAnInvalidRequest(t *testing.T) {
 	r := newTestRouter()
 

@@ -3,7 +3,6 @@ package router
 import (
 	"net/http"
 
-	privysigner "github.com/getaxal/verified-signer/enclave/privy-signer"
 	"github.com/getaxal/verified-signer/enclave/privy-signer/data"
 	"github.com/gin-gonic/gin"
 	log "github.com/sirupsen/logrus"
@@ -12,7 +11,7 @@ import (
 // Handles the Solana signTransaction method for users. JWT auth only.
 // The transaction is signed with the delegated solana wallet the request names, which must
 // belong to the JWT's user. It is signed and returned, not broadcast.
-func UserSolSignTransactionHandler(c *gin.Context) {
+func (api *API) UserSolSignTransactionHandler(c *gin.Context) {
 	auth := c.GetHeader("auth")
 
 	if auth == "" {
@@ -39,7 +38,7 @@ func UserSolSignTransactionHandler(c *gin.Context) {
 	}
 
 	// User handler - JWT auth only, privy_id extracted from JWT
-	resp, httpErr := privysigner.PrivyCli.UserSolSignTransaction(&signTransaction, auth)
+	resp, httpErr := api.Signing.UserSolSignTransaction(&signTransaction, auth)
 	if httpErr != nil {
 		log.Errorf("User solana signTransaction API error could not sign tx with err: %v", httpErr.Message.Message)
 		c.JSON(httpErr.Code, httpErr.Message)
@@ -52,7 +51,7 @@ func UserSolSignTransactionHandler(c *gin.Context) {
 // Handles the Solana signTransaction method for Axal. HMAC auth only: there is no user
 // session on this route, so the request names the user as well as the wallet, and the HMAC
 // covers both.
-func AxalSolSignTransactionHandler(c *gin.Context) {
+func (api *API) AxalSolSignTransactionHandler(c *gin.Context) {
 	hmacSignature := c.GetHeader("auth")
 	if hmacSignature == "" {
 		log.Errorf("Axal solana signTransaction API error: missing hmac signature")
@@ -73,7 +72,7 @@ func AxalSolSignTransactionHandler(c *gin.Context) {
 		return
 	}
 
-	resp, httpErr := privysigner.PrivyCli.AxalSolSignTransaction(&signTransaction, hmacSignature)
+	resp, httpErr := api.Signing.AxalSolSignTransaction(&signTransaction, hmacSignature)
 	if httpErr != nil {
 		log.Errorf("Axal solana signTransaction API error: %v", httpErr.Message.Message)
 		c.JSON(httpErr.Code, httpErr.Message)

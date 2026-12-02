@@ -1,4 +1,4 @@
-package privysigner
+package users
 
 import (
 	"sync/atomic"
@@ -19,15 +19,15 @@ func ethWalletCount(user data.PrivyUser) int {
 
 // The cache must already agree with Privy by the time the create call returns, so a caller
 // that provisions a wallet and immediately signs with it finds the wallet there.
-func TestCreateUserWallet_CacheIsConsistentBeforeReturning(t *testing.T) {
+func TestCreateWallet_CacheIsConsistentBeforeReturning(t *testing.T) {
 	cli, _ := newWalletProvisioningClient(t, 0)
 
-	wallet, httpErr := cli.CreateUserWallet(walletTestPrivyID, wealthPurpose)
+	wallet, httpErr := cli.CreateWallet(walletTestPrivyID, wealthPurpose)
 	if httpErr != nil {
-		t.Fatalf("CreateUserWallet() error = %+v", httpErr)
+		t.Fatalf("CreateWallet() error = %+v", httpErr)
 	}
 
-	item := cli.userCache.Get(walletTestPrivyID)
+	item := cli.cache.items.Get(walletTestPrivyID)
 	if item == nil {
 		t.Fatal("user record is not cached after creating a wallet")
 	}
@@ -46,16 +46,16 @@ func TestCreateUserWallet_CacheIsConsistentBeforeReturning(t *testing.T) {
 
 // Following the create with a signature must not need another round trip: the record was
 // written back rather than evicted, so there is nothing to refetch.
-func TestCreateUserWallet_NewWalletResolvesWithoutARefetch(t *testing.T) {
+func TestCreateWallet_NewWalletResolvesWithoutARefetch(t *testing.T) {
 	cli, state := newWalletProvisioningClient(t, 0)
 
-	wallet, httpErr := cli.CreateUserWallet(walletTestPrivyID, wealthPurpose)
+	wallet, httpErr := cli.CreateWallet(walletTestPrivyID, wealthPurpose)
 	if httpErr != nil {
-		t.Fatalf("CreateUserWallet() error = %+v", httpErr)
+		t.Fatalf("CreateWallet() error = %+v", httpErr)
 	}
 	fetches := atomic.LoadInt64(&state.getCount)
 
-	resolved, httpErr := cli.resolveDelegatedWallet(walletTestPrivyID, wallet.Address)
+	resolved, httpErr := cli.DelegatedWallet(walletTestPrivyID, data.ChainTypeEthereum, wallet.Address)
 	if httpErr != nil {
 		t.Fatalf("newly created wallet did not resolve: %+v", httpErr)
 	}
@@ -69,7 +69,7 @@ func TestCreateUserWallet_NewWalletResolvesWithoutARefetch(t *testing.T) {
 
 // Merging the create response must not reach through the shallow copy GetUser hands out
 // and mutate the cached record in place.
-func TestCreateUserWallet_DoesNotMutateTheCachedRecordInPlace(t *testing.T) {
+func TestCreateWallet_DoesNotMutateTheCachedRecordInPlace(t *testing.T) {
 	cli, _ := newWalletProvisioningClient(t, 0)
 
 	user, httpErr := cli.GetUser(walletTestPrivyID)
@@ -78,13 +78,19 @@ func TestCreateUserWallet_DoesNotMutateTheCachedRecordInPlace(t *testing.T) {
 	}
 	// A handle taken before the create, as a concurrent signature would hold.
 	before := *user
+	had := ethWalletCount(before)
 
-	if _, httpErr := cli.CreateUserWallet(walletTestPrivyID, wealthPurpose); httpErr != nil {
-		t.Fatalf("CreateUserWallet() error = %+v", httpErr)
+	// A purpose the user read did not already provision, so that this really adds a wallet.
+	if _, httpErr := cli.CreateWallet(walletTestPrivyID, "savings"); httpErr != nil {
+		t.Fatalf("CreateWallet() error = %+v", httpErr)
 	}
 
-	if got := ethWalletCount(before); got != 1 {
-		t.Errorf("a user record read before the create now reports %d wallets, want 1 — the merge wrote through a shared backing array", got)
+	if got := ethWalletCount(before); got != had {
+		t.Errorf("a user record read before the create now reports %d wallets, want %d — the merge wrote through a shared backing array", got, had)
+	}
+
+	if after := cli.cache.get(walletTestPrivyID); ethWalletCount(*after) != had+1 {
+		t.Errorf("the cached record has %d eth wallets after the create, want %d", ethWalletCount(*after), had+1)
 	}
 }
 
@@ -96,18 +102,19 @@ func TestUserCache_TTLDoesNotSlideOnReads(t *testing.T) {
 	if _, httpErr := cli.GetUser(walletTestPrivyID); httpErr != nil {
 		t.Fatalf("GetUser() error = %+v", httpErr)
 	}
-	before := cli.userCache.Get(walletTestPrivyID).ExpiresAt()
+	before := cli.cache.items.Get(walletTestPrivyID).ExpiresAt()
+	fetches := atomic.LoadInt64(&state.getCount)
 
 	for i := 0; i < 5; i++ {
-		if _, httpErr := cli.resolveDelegatedWallet(walletTestPrivyID, walletZeroAddr); httpErr != nil {
-			t.Fatalf("resolveDelegatedWallet() error = %+v", httpErr)
+		if _, httpErr := cli.DelegatedWallet(walletTestPrivyID, data.ChainTypeEthereum, walletZeroAddr); httpErr != nil {
+			t.Fatalf("DelegatedWallet() error = %+v", httpErr)
 		}
 	}
 
-	if after := cli.userCache.Get(walletTestPrivyID).ExpiresAt(); !after.Equal(before) {
+	if after := cli.cache.items.Get(walletTestPrivyID).ExpiresAt(); !after.Equal(before) {
 		t.Errorf("user TTL slid forward on reads: %v -> %v", before, after)
 	}
-	if got := atomic.LoadInt64(&state.getCount); got != 1 {
-		t.Errorf("Privy GETs = %d, want 1", got)
+	if got := atomic.LoadInt64(&state.getCount); got != fetches {
+		t.Errorf("Privy GETs = %d, want %d: a lookup for a cached user reads nothing", got, fetches)
 	}
 }

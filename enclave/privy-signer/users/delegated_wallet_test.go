@@ -1,4 +1,4 @@
-package privysigner
+package users
 
 import (
 	"encoding/json"
@@ -9,9 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/getaxal/verified-signer/enclave"
 	"github.com/getaxal/verified-signer/enclave/privy-signer/data"
-	"github.com/jellydator/ttlcache/v3"
 )
 
 // The external id a wealth_plan wallet for the test user carries.
@@ -119,7 +117,7 @@ func walletOneObject() *data.PrivyWallet {
 	}
 }
 
-func newResolveClient(t *testing.T, state *resolveServer) *PrivyClient {
+func newResolveClient(t *testing.T, state *resolveServer) *service {
 	t.Helper()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -206,25 +204,7 @@ func newResolveClient(t *testing.T, state *resolveServer) *PrivyClient {
 	}))
 	t.Cleanup(server.Close)
 
-	cache := ttlcache.New(
-		ttlcache.WithTTL[string, data.PrivyUser](userCacheTTL),
-		ttlcache.WithCapacity[string, data.PrivyUser](cacheCapacity),
-		ttlcache.WithDisableTouchOnHit[string, data.PrivyUser](),
-	)
-
-	cli := &PrivyClient{
-		Environment: "test",
-		baseUrl:     server.URL,
-		client:      server.Client(),
-		teeConfig: &enclave.TEEConfig{
-			Privy: enclave.PrivyConfig{
-				AppID:                 "test-app",
-				DelegatedActionsKeyId: "test-signer-id",
-			},
-		},
-		userCache: cache,
-	}
-	t.Cleanup(cli.waitForBackground)
+	cli := newTestService(t, server)
 
 	return cli
 }
@@ -232,19 +212,19 @@ func newResolveClient(t *testing.T, state *resolveServer) *PrivyClient {
 // A wallet created this way is a real embedded wallet and lands on the user's record at the next
 // HD index, so that is where its index and delegated flag must come from — the wallet object
 // carries neither.
-func TestFindWalletByExternalID_TakesTheIndexFromTheUserRecord(t *testing.T) {
+func TestCreateWallet_TakesTheIndexFromTheUserRecord(t *testing.T) {
 	state := &resolveServer{
 		accounts: []data.LinkedAccount{walletZeroAccount(), walletOneAccount("")},
 		wallet:   walletOneObject(),
 	}
 	cli := newResolveClient(t, state)
 
-	wallet, httpErr := cli.findWalletByExternalID(walletTestPrivyID, recordOf(state), resolveExternalID)
+	wallet, httpErr := cli.CreateWallet(walletTestPrivyID, wealthPurpose)
 	if httpErr != nil {
-		t.Fatalf("findWalletByExternalID() error = %+v", httpErr)
+		t.Fatalf("CreateWallet() error = %+v", httpErr)
 	}
 	if wallet == nil {
-		t.Fatal("findWalletByExternalID() = nil, want the wallet Privy holds under the external id")
+		t.Fatal("CreateWallet() = nil, want the wallet Privy holds under the external id")
 	}
 
 	if wallet.WalletID != "w1" {
@@ -264,27 +244,26 @@ func TestFindWalletByExternalID_TakesTheIndexFromTheUserRecord(t *testing.T) {
 		t.Errorf("ExternalID = %q, want %q carried over from the wallet object", wallet.ExternalID, resolveExternalID)
 	}
 
-	// The record handed in already carried the wallet, which is the case on every repeat call.
-	// Rereading it would be a second GET for something already in hand, and would throw away a
-	// cache entry filled moments earlier.
-	if got := atomic.LoadInt64(&state.getCount); got != 0 {
-		t.Errorf("user fetches = %d, want 0 when the record in hand already carries the wallet", got)
+	// The record already carried the wallet, which is the case on every repeat call. Reading it
+	// a second time would be a GET for something already in hand.
+	if got := atomic.LoadInt64(&state.getCount); got != 1 {
+		t.Errorf("user fetches = %d, want 1: the record was read once and already carried the wallet", got)
 	}
 }
 
 // The user record is eventually consistent: a wallet has been seen to be missing from it for
 // longer than the request that created it. Resolution must not fail in that window — the wallet
 // exists, may be funded, and is signable — so the wallet object stands in.
-func TestFindWalletByExternalID_ResolvesBeforeTheRecordCatchesUp(t *testing.T) {
+func TestCreateWallet_ResolvesBeforeTheRecordCatchesUp(t *testing.T) {
 	state := &resolveServer{
 		accounts: []data.LinkedAccount{walletZeroAccount()},
 		wallet:   walletOneObject(),
 	}
 	cli := newResolveClient(t, state)
 
-	wallet, httpErr := cli.findWalletByExternalID(walletTestPrivyID, recordOf(state), resolveExternalID)
+	wallet, httpErr := cli.CreateWallet(walletTestPrivyID, wealthPurpose)
 	if httpErr != nil {
-		t.Fatalf("findWalletByExternalID() error = %+v, want the wallet despite the lagging record", httpErr)
+		t.Fatalf("CreateWallet() error = %+v, want the wallet despite the lagging record", httpErr)
 	}
 
 	if wallet.WalletID != "w1" || wallet.Address != walletOneAddr {
@@ -306,49 +285,38 @@ func TestFindWalletByExternalID_ResolvesBeforeTheRecordCatchesUp(t *testing.T) {
 	}
 
 	// The other side of that optimisation: a record that cannot answer must still be reread,
-	// because only a reread can see a wallet created after the record was taken.
-	if got := atomic.LoadInt64(&state.getCount); got != 1 {
-		t.Errorf("user fetches = %d, want 1 reread when the record in hand lacks the wallet", got)
-	}
-}
-
-// No wallet under the external id is an answer, not a failure: it is what tells the caller
-// this purpose has never been provisioned and a create is due.
-func TestFindWalletByExternalID_ReturnsNilWhenNoWalletExists(t *testing.T) {
-	state := &resolveServer{accounts: []data.LinkedAccount{walletZeroAccount()}}
-	cli := newResolveClient(t, state)
-
-	wallet, httpErr := cli.findWalletByExternalID(walletTestPrivyID, recordOf(state), resolveExternalID)
-	if httpErr != nil {
-		t.Fatalf("findWalletByExternalID() error = %+v, want a nil wallet and no error", httpErr)
-	}
-	if wallet != nil {
-		t.Errorf("findWalletByExternalID() = %+v, want nil", wallet)
+	// because only a reread can see a wallet created after the record was taken. And it is
+	// reread once, not once per wallet.
+	if got := atomic.LoadInt64(&state.getCount); got != 2 {
+		t.Errorf("user fetches = %d, want 2: the first read, and one reread when the record lacks the wallet", got)
 	}
 }
 
 // A lookup that fails is not a lookup that found nothing. Treating the two alike would read
 // a Privy outage as "no wallet exists" and let the caller create a second one.
-func TestFindWalletByExternalID_PropagatesALookupFailure(t *testing.T) {
+func TestCreateWallet_PropagatesALookupFailure(t *testing.T) {
 	state := &resolveServer{
 		accounts:     []data.LinkedAccount{walletZeroAccount(), walletOneAccount("")},
 		lookupStatus: http.StatusInternalServerError,
 	}
 	cli := newResolveClient(t, state)
 
-	wallet, httpErr := cli.findWalletByExternalID(walletTestPrivyID, recordOf(state), resolveExternalID)
+	wallet, httpErr := cli.CreateWallet(walletTestPrivyID, wealthPurpose)
 	if httpErr == nil {
-		t.Fatalf("findWalletByExternalID() returned wallet %+v, want the lookup failure", wallet)
+		t.Fatalf("CreateWallet() returned wallet %+v, want the lookup failure", wallet)
 	}
-	if got := atomic.LoadInt64(&state.getCount); got != 0 {
-		t.Errorf("user fetches = %d, want 0: a failed lookup must not be answered by guessing from the user record", got)
+	if httpErr.Code != http.StatusInternalServerError {
+		t.Errorf("Code = %d, want the lookup's own 500", httpErr.Code)
+	}
+	if got := atomic.LoadInt64(&state.postCount); got != 0 {
+		t.Errorf("creates = %d, want 0: a failed lookup must not be read as no wallet existing", got)
 	}
 }
 
 // Axal's key quorum has to be attached, or the wallet serves user-initiated signing and fails
 // every Axal-initiated one — rebalancing and reward claiming — silently. A wallet without it
 // is rejected before the user record is even consulted.
-func TestAccountForWallet_RejectsAWalletWithoutAxalsSigner(t *testing.T) {
+func TestAccountForPurposeWallet_RejectsAWalletWithoutAxalsSigner(t *testing.T) {
 	state := &resolveServer{
 		accounts: []data.LinkedAccount{walletZeroAccount(), walletOneAccount(resolveExternalID)},
 	}
@@ -363,9 +331,9 @@ func TestAccountForWallet_RejectsAWalletWithoutAxalsSigner(t *testing.T) {
 			wallet := walletOneObject()
 			wallet.AdditionalSigners = signers
 
-			account, httpErr := cli.accountForWallet(walletTestPrivyID, recordOf(state), resolveExternalID, wallet)
+			account, httpErr := cli.accountForPurposeWallet(walletTestPrivyID, recordOf(state), data.ChainTypeEthereum, resolveExternalID, wallet)
 			if httpErr == nil {
-				t.Fatalf("accountForWallet() returned %+v, want a wallet Axal cannot sign for to be rejected", account)
+				t.Fatalf("accountForPurposeWallet() returned %+v, want a wallet Axal cannot sign for to be rejected", account)
 			}
 			if httpErr.Code != http.StatusInternalServerError {
 				t.Errorf("Code = %d, want 500", httpErr.Code)
@@ -376,7 +344,7 @@ func TestAccountForWallet_RejectsAWalletWithoutAxalsSigner(t *testing.T) {
 
 // The signer check is not enough on its own: a quorum attached to a wallet on another chain
 // would pass it, and the enclave only signs EVM transactions.
-func TestAccountForWallet_RejectsANonEthereumWallet(t *testing.T) {
+func TestAccountForPurposeWallet_RejectsAWalletOnAnotherChain(t *testing.T) {
 	state := &resolveServer{
 		accounts: []data.LinkedAccount{walletZeroAccount(), walletOneAccount(resolveExternalID)},
 	}
@@ -385,25 +353,25 @@ func TestAccountForWallet_RejectsANonEthereumWallet(t *testing.T) {
 	wallet := walletOneObject()
 	wallet.ChainType = "solana"
 
-	account, httpErr := cli.accountForWallet(walletTestPrivyID, recordOf(state), resolveExternalID, wallet)
+	account, httpErr := cli.accountForPurposeWallet(walletTestPrivyID, recordOf(state), data.ChainTypeEthereum, resolveExternalID, wallet)
 	if httpErr == nil {
-		t.Fatalf("accountForWallet() returned %+v, want a non-ethereum wallet to be rejected", account)
+		t.Fatalf("accountForPurposeWallet() returned %+v, want a non-ethereum wallet to be rejected", account)
 	}
 }
 
 // A purpose wallet has to be signable, which means the signing path must resolve an address
 // that is nowhere on the user's record. Provisioning one and then being unable to sign with it
 // would make the whole feature inert.
-func TestResolveDelegatedWallet_ResolvesAPurposeWalletByAddress(t *testing.T) {
+func TestDelegatedWallet_ResolvesAPurposeWalletByAddress(t *testing.T) {
 	state := &resolveServer{
 		accounts: []data.LinkedAccount{walletZeroAccount()},
 		wallet:   walletOneObject(),
 	}
 	cli := newResolveClient(t, state)
 
-	account, httpErr := cli.resolveDelegatedWallet(walletTestPrivyID, walletOneAddr)
+	account, httpErr := cli.DelegatedWallet(walletTestPrivyID, data.ChainTypeEthereum, walletOneAddr)
 	if httpErr != nil {
-		t.Fatalf("resolveDelegatedWallet() error = %+v", httpErr)
+		t.Fatalf("DelegatedWallet() error = %+v", httpErr)
 	}
 
 	// The wallet id is what the signing request is actually addressed to.
@@ -416,7 +384,7 @@ func TestResolveDelegatedWallet_ResolvesAPurposeWalletByAddress(t *testing.T) {
 // the app, so the question "is this wallet theirs" is put to Privy, scoped to this user. A wallet
 // Privy does not attribute to them must be refused even though it exists and our own quorum is
 // attached to it.
-func TestResolveDelegatedWallet_RefusesAWalletPrivyDoesNotAttributeToTheUser(t *testing.T) {
+func TestDelegatedWallet_RefusesAWalletPrivyDoesNotAttributeToTheUser(t *testing.T) {
 	state := &resolveServer{
 		accounts:    []data.LinkedAccount{walletZeroAccount()},
 		wallet:      walletOneObject(),
@@ -424,9 +392,9 @@ func TestResolveDelegatedWallet_RefusesAWalletPrivyDoesNotAttributeToTheUser(t *
 	}
 	cli := newResolveClient(t, state)
 
-	account, httpErr := cli.resolveDelegatedWallet(walletTestPrivyID, walletOneAddr)
+	account, httpErr := cli.DelegatedWallet(walletTestPrivyID, data.ChainTypeEthereum, walletOneAddr)
 	if httpErr == nil {
-		t.Fatalf("resolveDelegatedWallet() returned another user's wallet %+v, want a refusal", account)
+		t.Fatalf("DelegatedWallet() returned another user's wallet %+v, want a refusal", account)
 	}
 	if httpErr.Code != http.StatusBadRequest {
 		t.Errorf("Code = %d, want 400", httpErr.Code)
@@ -436,7 +404,7 @@ func TestResolveDelegatedWallet_RefusesAWalletPrivyDoesNotAttributeToTheUser(t *
 // Defence in depth behind that check, and independent of Privy's filter behaving: a wallet
 // carrying an external id must carry one of this user's. If the filter ever widened, this still
 // refuses another user's purpose wallet.
-func TestResolveDelegatedWallet_RefusesAWalletCarryingAnotherUsersExternalID(t *testing.T) {
+func TestDelegatedWallet_RefusesAWalletCarryingAnotherUsersExternalID(t *testing.T) {
 	someoneElses := walletOneObject()
 	someoneElses.ExternalID = "cm00000000000000000002-" + wealthPurpose
 
@@ -446,16 +414,16 @@ func TestResolveDelegatedWallet_RefusesAWalletCarryingAnotherUsersExternalID(t *
 	}
 	cli := newResolveClient(t, state)
 
-	account, httpErr := cli.resolveDelegatedWallet(walletTestPrivyID, walletOneAddr)
+	account, httpErr := cli.DelegatedWallet(walletTestPrivyID, data.ChainTypeEthereum, walletOneAddr)
 	if httpErr == nil {
-		t.Fatalf("resolveDelegatedWallet() returned a wallet with another user's external id %+v, want a refusal", account)
+		t.Fatalf("DelegatedWallet() returned a wallet with another user's external id %+v, want a refusal", account)
 	}
 }
 
 // A wallet with no external id is not thereby unusable. The user's own wallet 0 carries none, so
 // requiring one would refuse it whenever it had to be resolved this way — which is what an
 // earlier version of this check did.
-func TestResolveDelegatedWallet_AcceptsAWalletWithNoExternalID(t *testing.T) {
+func TestDelegatedWallet_AcceptsAWalletWithNoExternalID(t *testing.T) {
 	embedded := walletOneObject()
 	embedded.ExternalID = ""
 
@@ -465,9 +433,9 @@ func TestResolveDelegatedWallet_AcceptsAWalletWithNoExternalID(t *testing.T) {
 	}
 	cli := newResolveClient(t, state)
 
-	account, httpErr := cli.resolveDelegatedWallet(walletTestPrivyID, walletOneAddr)
+	account, httpErr := cli.DelegatedWallet(walletTestPrivyID, data.ChainTypeEthereum, walletOneAddr)
 	if httpErr != nil {
-		t.Fatalf("resolveDelegatedWallet() error = %+v, want the user's own wallet to resolve", httpErr)
+		t.Fatalf("DelegatedWallet() error = %+v, want the user's own wallet to resolve", httpErr)
 	}
 	if account.WalletID != "w1" {
 		t.Errorf("WalletID = %q, want w1", account.WalletID)
@@ -476,7 +444,7 @@ func TestResolveDelegatedWallet_AcceptsAWalletWithNoExternalID(t *testing.T) {
 
 // Axal's quorum has to be attached, or the signature Privy is asked for would be refused there
 // instead — after the enclave had already committed to the wallet.
-func TestResolveDelegatedWallet_RefusesAWalletWithoutAxalsSigner(t *testing.T) {
+func TestDelegatedWallet_RefusesAWalletWithoutAxalsSigner(t *testing.T) {
 	unsignable := walletOneObject()
 	unsignable.AdditionalSigners = nil
 
@@ -486,20 +454,20 @@ func TestResolveDelegatedWallet_RefusesAWalletWithoutAxalsSigner(t *testing.T) {
 	}
 	cli := newResolveClient(t, state)
 
-	account, httpErr := cli.resolveDelegatedWallet(walletTestPrivyID, walletOneAddr)
+	account, httpErr := cli.DelegatedWallet(walletTestPrivyID, data.ChainTypeEthereum, walletOneAddr)
 	if httpErr == nil {
-		t.Fatalf("resolveDelegatedWallet() returned unsignable wallet %+v, want a refusal", account)
+		t.Fatalf("DelegatedWallet() returned unsignable wallet %+v, want a refusal", account)
 	}
 }
 
 // An address Privy does not know is refused rather than guessed at.
-func TestResolveDelegatedWallet_RefusesAnUnknownAddress(t *testing.T) {
+func TestDelegatedWallet_RefusesAnUnknownAddress(t *testing.T) {
 	state := &resolveServer{accounts: []data.LinkedAccount{walletZeroAccount()}}
 	cli := newResolveClient(t, state)
 
-	account, httpErr := cli.resolveDelegatedWallet(walletTestPrivyID, walletOneAddr)
+	account, httpErr := cli.DelegatedWallet(walletTestPrivyID, data.ChainTypeEthereum, walletOneAddr)
 	if httpErr == nil {
-		t.Fatalf("resolveDelegatedWallet() returned %+v for an address Privy does not hold, want a refusal", account)
+		t.Fatalf("DelegatedWallet() returned %+v for an address Privy does not hold, want a refusal", account)
 	}
 	if httpErr.Code != http.StatusBadRequest {
 		t.Errorf("Code = %d, want 400", httpErr.Code)
@@ -508,20 +476,20 @@ func TestResolveDelegatedWallet_RefusesAnUnknownAddress(t *testing.T) {
 
 // Signing is the hot path, so a resolved wallet is folded into the cached record: the second
 // signature for the same wallet must not pay another lookup.
-func TestResolveDelegatedWallet_CachesTheResolvedWallet(t *testing.T) {
+func TestDelegatedWallet_CachesTheResolvedWallet(t *testing.T) {
 	state := &resolveServer{
 		accounts: []data.LinkedAccount{walletZeroAccount()},
 		wallet:   walletOneObject(),
 	}
 	cli := newResolveClient(t, state)
 
-	if _, httpErr := cli.resolveDelegatedWallet(walletTestPrivyID, walletOneAddr); httpErr != nil {
-		t.Fatalf("first resolveDelegatedWallet() error = %+v", httpErr)
+	if _, httpErr := cli.DelegatedWallet(walletTestPrivyID, data.ChainTypeEthereum, walletOneAddr); httpErr != nil {
+		t.Fatalf("first DelegatedWallet() error = %+v", httpErr)
 	}
 	lookups := atomic.LoadInt64(&state.lookupCount)
 
-	if _, httpErr := cli.resolveDelegatedWallet(walletTestPrivyID, walletOneAddr); httpErr != nil {
-		t.Fatalf("second resolveDelegatedWallet() error = %+v", httpErr)
+	if _, httpErr := cli.DelegatedWallet(walletTestPrivyID, data.ChainTypeEthereum, walletOneAddr); httpErr != nil {
+		t.Fatalf("second DelegatedWallet() error = %+v", httpErr)
 	}
 
 	if got := atomic.LoadInt64(&state.lookupCount); got != lookups {
@@ -531,13 +499,13 @@ func TestResolveDelegatedWallet_CachesTheResolvedWallet(t *testing.T) {
 
 // The user's own embedded wallet is still resolved straight from the record. It is the common
 // case and must not start costing a wallet lookup.
-func TestResolveDelegatedWallet_ResolvesWalletZeroWithoutALookup(t *testing.T) {
+func TestDelegatedWallet_ResolvesWalletZeroWithoutALookup(t *testing.T) {
 	state := &resolveServer{accounts: []data.LinkedAccount{walletZeroAccount()}}
 	cli := newResolveClient(t, state)
 
-	account, httpErr := cli.resolveDelegatedWallet(walletTestPrivyID, walletZeroAddr)
+	account, httpErr := cli.DelegatedWallet(walletTestPrivyID, data.ChainTypeEthereum, walletZeroAddr)
 	if httpErr != nil {
-		t.Fatalf("resolveDelegatedWallet() error = %+v", httpErr)
+		t.Fatalf("DelegatedWallet() error = %+v", httpErr)
 	}
 	if account.WalletID != "w0" {
 		t.Errorf("WalletID = %q, want w0", account.WalletID)

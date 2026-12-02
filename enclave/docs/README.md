@@ -2,7 +2,8 @@
 
 | Page | Read it for |
 |---|---|
-| [ARCHITECTURE.md](ARCHITECTURE.md) | How the enclave works: what it checks, how a request flows, where secrets come from, how it is built and run, and the limits of the design. |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | How the enclave works: the three services and how they are connected, how a request flows, what is checked before signing, where secrets come from, how it is built and run, and the limits of the design. |
+| [FLOWS.md](FLOWS.md) | A diagram for each request flow: getting a user's wallets, signing, and the edge cases, such as an existing user with no Solana wallets, a wallet that cannot be created, and two requests at once. |
 | [API.md](API.md) | The HTTP contract: every route, its request and response, the HMAC preimages and the errors. |
 | [PRIVY_ENDPOINTS.md](PRIVY_ENDPOINTS.md) | Every Privy endpoint the enclave calls, with links to Privy's documentation. |
 | [SOLANA_BACKEND.md](SOLANA_BACKEND.md) | Backend integration notes for Solana signing, with a worked HMAC example. |

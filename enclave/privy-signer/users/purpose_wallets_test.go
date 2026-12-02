@@ -1,4 +1,4 @@
-package privysigner
+package users
 
 import (
 	"encoding/json"
@@ -11,9 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/getaxal/verified-signer/enclave"
 	"github.com/getaxal/verified-signer/enclave/privy-signer/data"
-	"github.com/jellydator/ttlcache/v3"
 )
 
 const (
@@ -84,7 +82,7 @@ func (s *walletProvisioningServer) linkedAccountsLocked() []data.LinkedAccount {
 
 // Mints a wallet and returns it as the wallet API does, which is a wallet object rather than
 // the user. A repeated idempotency key replays the wallet the first call made.
-func (s *walletProvisioningServer) mint(externalID string, idemKey string) *data.PrivyWallet {
+func (s *walletProvisioningServer) mint(externalID string, idemKey string, chainType string) *data.PrivyWallet {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -101,11 +99,17 @@ func (s *walletProvisioningServer) mint(externalID string, idemKey string) *data
 	s.seenIdemKeys[idemKey] = true
 
 	n := len(s.created) + 1
+
+	address := fmt.Sprintf("0xbbbb00000000000000000000000000000000000%d", n)
+	if chainType == data.ChainTypeSolana {
+		address = fmt.Sprintf("WealthPlanSoLanaWaLLet%d1111111111111111111", n)
+	}
+
 	acc := data.LinkedAccount{
 		WalletID:  fmt.Sprintf("w%d", n),
 		Type:      "wallet",
-		Address:   fmt.Sprintf("0xbbbb00000000000000000000000000000000000%d", n),
-		ChainType: "ethereum", Delegated: true, WalletIndex: n,
+		Address:   address,
+		ChainType: chainType, Delegated: true, WalletIndex: n,
 		ExternalID: externalID,
 	}
 	s.created = append(s.created, acc)
@@ -151,7 +155,7 @@ func (s *walletProvisioningServer) walletByRef(ref string) *data.PrivyWallet {
 	return nil
 }
 
-func newWalletProvisioningClient(t *testing.T, getDelay time.Duration) (*PrivyClient, *walletProvisioningServer) {
+func newWalletProvisioningClient(t *testing.T, getDelay time.Duration) (*service, *walletProvisioningServer) {
 	t.Helper()
 
 	state := &walletProvisioningServer{seenIdemKeys: map[string]bool{}}
@@ -199,13 +203,13 @@ func newWalletProvisioningClient(t *testing.T, getDelay time.Duration) (*PrivyCl
 			if len(body.AdditionalSigners) != 1 || body.AdditionalSigners[0].SignerID != "test-signer-id" {
 				t.Errorf("create wallet additional_signers = %+v, want the delegated actions quorum", body.AdditionalSigners)
 			}
-			if body.ChainType != "ethereum" {
-				t.Errorf("create wallet chain_type = %q, want ethereum", body.ChainType)
+			if body.ChainType != data.ChainTypeEthereum && body.ChainType != data.ChainTypeSolana {
+				t.Errorf("create wallet chain_type = %q, want ethereum or solana", body.ChainType)
 			}
 
 			var wallet *data.PrivyWallet
 			if !state.suppressCreate {
-				wallet = state.mint(body.ExternalID, r.Header.Get("privy-idempotency-key"))
+				wallet = state.mint(body.ExternalID, r.Header.Get("privy-idempotency-key"), body.ChainType)
 			}
 
 			if status := state.createStatus; status != 0 {
@@ -232,37 +236,19 @@ func newWalletProvisioningClient(t *testing.T, getDelay time.Duration) (*PrivyCl
 	}))
 	t.Cleanup(server.Close)
 
-	cache := ttlcache.New(
-		ttlcache.WithTTL[string, data.PrivyUser](userCacheTTL),
-		ttlcache.WithCapacity[string, data.PrivyUser](cacheCapacity),
-		ttlcache.WithDisableTouchOnHit[string, data.PrivyUser](),
-	)
-
-	cli := &PrivyClient{
-		Environment: "test",
-		baseUrl:     server.URL,
-		client:      server.Client(),
-		teeConfig: &enclave.TEEConfig{
-			Privy: enclave.PrivyConfig{
-				AppID:                 "test-app",
-				DelegatedActionsKeyId: "test-signer-id",
-			},
-		},
-		userCache: cache,
-	}
-	t.Cleanup(cli.waitForBackground)
+	cli := newTestService(t, server)
 
 	return cli, state
 }
 
 // The wallet must come back delegated and on ethereum. A wallet created without our
 // signer attached would serve user-initiated signing and fail every Axal-initiated one.
-func TestCreateUserWallet_ReturnsADelegatedEthWallet(t *testing.T) {
+func TestCreateWallet_ReturnsADelegatedEthWallet(t *testing.T) {
 	cli, _ := newWalletProvisioningClient(t, 0)
 
-	wallet, httpErr := cli.CreateUserWallet(walletTestPrivyID, wealthPurpose)
+	wallet, httpErr := cli.CreateWallet(walletTestPrivyID, wealthPurpose)
 	if httpErr != nil {
-		t.Fatalf("CreateUserWallet() error = %+v", httpErr)
+		t.Fatalf("CreateWallet() error = %+v", httpErr)
 	}
 	if !wallet.Delegated {
 		t.Error("created wallet is not delegated")
@@ -283,17 +269,17 @@ func TestCreateUserWallet_ReturnsADelegatedEthWallet(t *testing.T) {
 
 // Asking twice must return the same address and leave exactly one new wallet behind. A
 // duplicate here is an address that may already have received money.
-func TestCreateUserWallet_IsIdempotentForAPurpose(t *testing.T) {
+func TestCreateWallet_IsIdempotentForAPurpose(t *testing.T) {
 	cli, state := newWalletProvisioningClient(t, 0)
 
-	first, httpErr := cli.CreateUserWallet(walletTestPrivyID, wealthPurpose)
+	first, httpErr := cli.CreateWallet(walletTestPrivyID, wealthPurpose)
 	if httpErr != nil {
-		t.Fatalf("first CreateUserWallet() error = %+v", httpErr)
+		t.Fatalf("first CreateWallet() error = %+v", httpErr)
 	}
 
-	second, httpErr := cli.CreateUserWallet(walletTestPrivyID, wealthPurpose)
+	second, httpErr := cli.CreateWallet(walletTestPrivyID, wealthPurpose)
 	if httpErr != nil {
-		t.Fatalf("second CreateUserWallet() error = %+v", httpErr)
+		t.Fatalf("second CreateWallet() error = %+v", httpErr)
 	}
 
 	if first.Address != second.Address {
@@ -305,7 +291,7 @@ func TestCreateUserWallet_IsIdempotentForAPurpose(t *testing.T) {
 }
 
 // Concurrent callers for the same user and purpose must collapse into one create.
-func TestCreateUserWallet_ConcurrentCallsCreateOneWallet(t *testing.T) {
+func TestCreateWallet_ConcurrentCallsCreateOneWallet(t *testing.T) {
 	const n = 25
 
 	cli, state := newWalletProvisioningClient(t, 50*time.Millisecond)
@@ -318,7 +304,7 @@ func TestCreateUserWallet_ConcurrentCallsCreateOneWallet(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			wallet, httpErr := cli.CreateUserWallet(walletTestPrivyID, wealthPurpose)
+			wallet, httpErr := cli.CreateWallet(walletTestPrivyID, wealthPurpose)
 			errs[i] = httpErr
 			if wallet != nil {
 				addrs[i] = wallet.Address
@@ -329,7 +315,7 @@ func TestCreateUserWallet_ConcurrentCallsCreateOneWallet(t *testing.T) {
 
 	for i, err := range errs {
 		if err != nil {
-			t.Fatalf("goroutine %d: CreateUserWallet() error = %+v", i, err)
+			t.Fatalf("goroutine %d: CreateWallet() error = %+v", i, err)
 		}
 	}
 	for i, addr := range addrs {
@@ -344,12 +330,12 @@ func TestCreateUserWallet_ConcurrentCallsCreateOneWallet(t *testing.T) {
 
 // The guards that survive outside this process: a stable external id and a deterministic
 // idempotency key. These are what cover a second enclave instance or a caller that
-// redialled, which the singleflight group cannot see.
-func TestCreateUserWallet_SendsStableIdempotencyGuards(t *testing.T) {
+// redialled, neither of which this process's own sharing of creates can see.
+func TestCreateWallet_SendsStableIdempotencyGuards(t *testing.T) {
 	cli, state := newWalletProvisioningClient(t, 0)
 
-	if _, httpErr := cli.CreateUserWallet(walletTestPrivyID, wealthPurpose); httpErr != nil {
-		t.Fatalf("CreateUserWallet() error = %+v", httpErr)
+	if _, httpErr := cli.CreateWallet(walletTestPrivyID, wealthPurpose); httpErr != nil {
+		t.Fatalf("CreateWallet() error = %+v", httpErr)
 	}
 
 	state.mu.Lock()
@@ -366,7 +352,7 @@ func TestCreateUserWallet_SendsStableIdempotencyGuards(t *testing.T) {
 
 // The signing path resolves addresses against the cached user, so a wallet created here
 // has to be visible to the very next signature rather than after the cache TTL.
-func TestCreateUserWallet_NewWalletIsImmediatelyResolvable(t *testing.T) {
+func TestCreateWallet_NewWalletIsImmediatelyResolvable(t *testing.T) {
 	cli, _ := newWalletProvisioningClient(t, 0)
 
 	// Warm the cache with the pre-creation user, as a signature would.
@@ -374,22 +360,22 @@ func TestCreateUserWallet_NewWalletIsImmediatelyResolvable(t *testing.T) {
 		t.Fatalf("GetUser() error = %+v", httpErr)
 	}
 
-	wallet, httpErr := cli.CreateUserWallet(walletTestPrivyID, wealthPurpose)
+	wallet, httpErr := cli.CreateWallet(walletTestPrivyID, wealthPurpose)
 	if httpErr != nil {
-		t.Fatalf("CreateUserWallet() error = %+v", httpErr)
+		t.Fatalf("CreateWallet() error = %+v", httpErr)
 	}
 
-	if _, httpErr := cli.resolveDelegatedWallet(walletTestPrivyID, wallet.Address); httpErr != nil {
+	if _, httpErr := cli.DelegatedWallet(walletTestPrivyID, data.ChainTypeEthereum, wallet.Address); httpErr != nil {
 		t.Errorf("newly created wallet is not resolvable for signing: %+v", httpErr)
 	}
 }
 
-func TestCreateUserWallet_RejectsBadPurpose(t *testing.T) {
+func TestCreateWallet_RejectsBadPurpose(t *testing.T) {
 	cli, state := newWalletProvisioningClient(t, 0)
 
 	for _, purpose := range []string{"", "Wealth_Plan", "wealth plan", "wealth.plan", strings.Repeat("a", 40)} {
 		t.Run(purpose, func(t *testing.T) {
-			_, httpErr := cli.CreateUserWallet(walletTestPrivyID, purpose)
+			_, httpErr := cli.CreateWallet(walletTestPrivyID, purpose)
 			if httpErr == nil {
 				t.Fatalf("CreateUserWallet(%q) succeeded, want rejection", purpose)
 			}
@@ -413,19 +399,19 @@ func TestCreateUserWallet_RejectsBadPurpose(t *testing.T) {
 // recognise the wallet on, then gets back an idempotent replay carrying only wallets it
 // already knew — so the wallet exists, is funded, and is unreachable, for as long as the
 // idempotency record lives.
-func TestCreateUserWallet_RecoversWhenExternalIDIsNotEchoed(t *testing.T) {
+func TestCreateWallet_RecoversWhenExternalIDIsNotEchoed(t *testing.T) {
 	cli, state := newWalletProvisioningClient(t, 0)
 	state.suppressExternalID = true
 	state.replayIdempotency = true
 
-	first, httpErr := cli.CreateUserWallet(walletTestPrivyID, wealthPurpose)
+	first, httpErr := cli.CreateWallet(walletTestPrivyID, wealthPurpose)
 	if httpErr != nil {
-		t.Fatalf("first CreateUserWallet() error = %+v", httpErr)
+		t.Fatalf("first CreateWallet() error = %+v", httpErr)
 	}
 
-	second, httpErr := cli.CreateUserWallet(walletTestPrivyID, wealthPurpose)
+	second, httpErr := cli.CreateWallet(walletTestPrivyID, wealthPurpose)
 	if httpErr != nil {
-		t.Fatalf("second CreateUserWallet() error = %+v, want the wallet the first call created", httpErr)
+		t.Fatalf("second CreateWallet() error = %+v, want the wallet the first call created", httpErr)
 	}
 
 	if first.Address != second.Address {
@@ -443,18 +429,18 @@ func TestCreateUserWallet_RecoversWhenExternalIDIsNotEchoed(t *testing.T) {
 
 // The wallet a lookup by external id resolves to still has to be usable for signing, which
 // is resolved out of the user record by address.
-func TestCreateUserWallet_ExternalIDLookupReturnsASignableWallet(t *testing.T) {
+func TestCreateWallet_ExternalIDLookupReturnsASignableWallet(t *testing.T) {
 	cli, state := newWalletProvisioningClient(t, 0)
 	state.suppressExternalID = true
 	state.replayIdempotency = true
 
-	if _, httpErr := cli.CreateUserWallet(walletTestPrivyID, wealthPurpose); httpErr != nil {
-		t.Fatalf("CreateUserWallet() error = %+v", httpErr)
+	if _, httpErr := cli.CreateWallet(walletTestPrivyID, wealthPurpose); httpErr != nil {
+		t.Fatalf("CreateWallet() error = %+v", httpErr)
 	}
 
-	wallet, httpErr := cli.CreateUserWallet(walletTestPrivyID, wealthPurpose)
+	wallet, httpErr := cli.CreateWallet(walletTestPrivyID, wealthPurpose)
 	if httpErr != nil {
-		t.Fatalf("second CreateUserWallet() error = %+v", httpErr)
+		t.Fatalf("second CreateWallet() error = %+v", httpErr)
 	}
 
 	if !wallet.Delegated {
@@ -463,7 +449,7 @@ func TestCreateUserWallet_ExternalIDLookupReturnsASignableWallet(t *testing.T) {
 	if wallet.WalletID == "" {
 		t.Error("wallet resolved by external id has no Privy wallet id")
 	}
-	if _, httpErr := cli.resolveDelegatedWallet(walletTestPrivyID, wallet.Address); httpErr != nil {
+	if _, httpErr := cli.DelegatedWallet(walletTestPrivyID, data.ChainTypeEthereum, wallet.Address); httpErr != nil {
 		t.Errorf("wallet resolved by external id is not signable: %+v", httpErr)
 	}
 }
@@ -472,13 +458,13 @@ func TestCreateUserWallet_ExternalIDLookupReturnsASignableWallet(t *testing.T) {
 // responses against the idempotency key and replays them for 24 hours. Reporting the failure
 // without looking would strand a wallet that exists and leave every retry answered by the
 // same cached error — so the wallet is looked up before the error is believed.
-func TestCreateUserWallet_RecoversWhenACreateErrorHidesASuccess(t *testing.T) {
+func TestCreateWallet_RecoversWhenACreateErrorHidesASuccess(t *testing.T) {
 	cli, state := newWalletProvisioningClient(t, 0)
 	state.createStatus = http.StatusInternalServerError
 
-	wallet, httpErr := cli.CreateUserWallet(walletTestPrivyID, wealthPurpose)
+	wallet, httpErr := cli.CreateWallet(walletTestPrivyID, wealthPurpose)
 	if httpErr != nil {
-		t.Fatalf("CreateUserWallet() error = %+v, want the wallet the failed create had already made", httpErr)
+		t.Fatalf("CreateWallet() error = %+v, want the wallet the failed create had already made", httpErr)
 	}
 
 	if wallet.Address == walletZeroAddr {
@@ -491,13 +477,13 @@ func TestCreateUserWallet_RecoversWhenACreateErrorHidesASuccess(t *testing.T) {
 
 // The same failure with nothing behind it stays a failure. Recovering from an error must mean
 // finding the wallet, never assuming one.
-func TestCreateUserWallet_ReportsACreateFailureWithNothingBehindIt(t *testing.T) {
+func TestCreateWallet_ReportsACreateFailureWithNothingBehindIt(t *testing.T) {
 	cli, state := newWalletProvisioningClient(t, 0)
 	state.createStatus = http.StatusInternalServerError
 	state.suppressCreate = true
 
-	wallet, httpErr := cli.CreateUserWallet(walletTestPrivyID, wealthPurpose)
+	wallet, httpErr := cli.CreateWallet(walletTestPrivyID, wealthPurpose)
 	if httpErr == nil {
-		t.Fatalf("CreateUserWallet() returned %+v, want the create failure", wallet)
+		t.Fatalf("CreateWallet() returned %+v, want the create failure", wallet)
 	}
 }

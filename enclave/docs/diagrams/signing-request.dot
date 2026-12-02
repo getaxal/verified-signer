@@ -1,85 +1,187 @@
-// The life of one signing request, as a sequence diagram.
+// The life of one signing request, as a sequence diagram across the enclave's services.
 // Render with ./render.sh
 //
 // How it is laid out: each participant is a column of small points joined by a dotted
 // lifeline. Each message is an edge between two points on the same row. A reply is written
 // left to right with dir=back, so the columns keep their order.
 //
-// To add a step, add a row: one point per participant, a link in each of the four lifelines,
-// a rank=same line, and the message. A label grows upward from its arrow, so a row whose label
-// has three lines, or that follows a box, needs minlen=2 on the enclave lifeline link above it.
+// Columns: c Caller, r Router, s Signing service, u User service, v Privy service, p Privy.
+//
+// To add a step, add a row: one point per participant, a link in each lifeline, a rank=same
+// line, and the message. A label grows upward from its arrow, so a row that follows a box, or
+// whose label has two lines, needs minlen=2 on a lifeline link above it.
 
 digraph signing_request {
     rankdir  = TB
     bgcolor  = white
-    ranksep  = 0.45
-    nodesep  = 0.7
+    ranksep  = 0.42
+    nodesep  = 0.90
 
     node [fontname="Helvetica", fontsize=12]
     edge [fontname="Helvetica", fontsize=10.5]
 
     // Participants.
     node [shape=box, style="rounded,filled", fillcolor="#eef2f8", color="#555555", margin="0.22,0.10"]
-    c0 [label="Caller"]
-    h0 [label="Host"]
-    e0 [label="Enclave", fillcolor="#eef7ee", color="#3d7a3d"]
-    p0 [label="Privy"]
-    { rank=same; c0 -> h0 -> e0 -> p0 [style=invis] }
+    c0 [label="Caller\n(through the host)"]
+    r0 [label="Router", fillcolor="#eef7ee", color="#3d7a3d"]
+    s0 [label="Signing service", fillcolor="#eef7ee", color="#3d7a3d"]
+    u0 [label="User service", fillcolor="#eef7ee", color="#3d7a3d"]
+    v0 [label="Privy service", fillcolor="#eef7ee", color="#3d7a3d"]
+    p0 [label="api.privy.io"]
+    { rank=same; c0 -> r0 -> s0 -> u0 -> v0 -> p0 [style=invis] }
 
     // Rows. A point is a place on a lifeline where a message starts or ends.
     node [shape=point, width=0.02, height=0.02, color="#9a9a9a", label=""]
-    c1; c2; c3; c4; c5; c6; c7; c8; c9; c10; c11; c12; c13
-    h1; h2; h3; h4; h5; h6; h7; h8; h9; h10; h11; h12; h13
-    e1; e2;     e4; e5;     e7; e8; e9; e10; e11; e12; e13
-    p1; p2; p3; p4; p5; p6; p7; p8; p9; p10; p11; p12; p13
+    c1; c2; c3; c4; c5; c6; c7; c8; c9; c10; c11; c12; c13; c14; c15
+    r1; r3; r4; r5; r6; r7; r8; r9; r10; r11; r12; r13; r14; r15
+    s1; s2; s3; s5; s6; s7; s8; s9; s10; s11; s12; s13; s14; s15
+    u1; u2; u3; u4; u5; u6; u7; u9; u10; u11; u12; u13; u14; u15
+    v1; v2; v3; v4; v5; v6; v7; v8; v9; v10; v11; v12; v13; v14; v15
+    p1; p2; p3; p4; p5; p6; p7; p8; p9; p10; p11; p12; p13; p14; p15
 
-    // Work the enclave does on its own, drawn as a box on its lifeline.
+    // Work a participant does on its own, drawn as a box on its lifeline.
     node [shape=box, style="filled", fillcolor="#fff8e1", color="#b08a2e", margin="0.14,0.07", fontsize=10.5]
-    e3 [label="check body shape,\nthen verify JWT or HMAC"]
-    e6 [label="resolve wallet_address to a\ndelegated wallet of this user"]
+    r2 [label="check the body's shape"]
+    s4 [label="verify the JWT or HMAC"]
+    u8 [label="look for the address among\nthe user's delegated wallets\non the route's chain"]
 
-    // Lifelines.
+    // Lifelines. The links marked minlen=2 make room for a box or a two-line label.
     edge [arrowhead=none, style=dotted, color="#9a9a9a", weight=100]
-    c0 -> c1 -> c2 -> c3 -> c4 -> c5 -> c6 -> c7 -> c8 -> c9 -> c10 -> c11 -> c12 -> c13
-    h0 -> h1 -> h2 -> h3 -> h4 -> h5 -> h6 -> h7 -> h8 -> h9 -> h10 -> h11 -> h12 -> h13
-    p0 -> p1 -> p2 -> p3 -> p4 -> p5 -> p6 -> p7 -> p8 -> p9 -> p10 -> p11 -> p12 -> p13
+    c0 -> c1
+    c1 -> c2
+    c2 -> c3
+    c3 -> c4
+    c4 -> c5
+    c5 -> c6 [minlen=2]
+    c6 -> c7
+    c7 -> c8
+    c8 -> c9 [minlen=2]
+    c9 -> c10
+    c10 -> c11
+    c11 -> c12 [minlen=2]
+    c12 -> c13
+    c13 -> c14
+    c14 -> c15
+    r0 -> r1
+    r1 -> r2
+    r2 -> r3 [minlen=2]
+    r3 -> r4
+    r4 -> r5
+    r5 -> r6
+    r6 -> r7
+    r7 -> r8
+    r8 -> r9
+    r9 -> r10
+    r10 -> r11
+    r11 -> r12
+    r12 -> r13
+    r13 -> r14
+    r14 -> r15
+    s0 -> s1
+    s1 -> s2
+    s2 -> s3
+    s3 -> s4
+    s4 -> s5 [minlen=2]
+    s5 -> s6
+    s6 -> s7
+    s7 -> s8
+    s8 -> s9
+    s9 -> s10
+    s10 -> s11
+    s11 -> s12
+    s12 -> s13
+    s13 -> s14
+    s14 -> s15
+    u0 -> u1
+    u1 -> u2
+    u2 -> u3
+    u3 -> u4
+    u4 -> u5
+    u5 -> u6
+    u6 -> u7
+    u7 -> u8
+    u8 -> u9 [minlen=2]
+    u9 -> u10
+    u10 -> u11
+    u11 -> u12
+    u12 -> u13
+    u13 -> u14
+    u14 -> u15
+    v0 -> v1
+    v1 -> v2
+    v2 -> v3
+    v3 -> v4
+    v4 -> v5
+    v5 -> v6
+    v6 -> v7
+    v7 -> v8
+    v8 -> v9
+    v9 -> v10
+    v10 -> v11
+    v11 -> v12
+    v12 -> v13
+    v13 -> v14
+    v14 -> v15
+    p0 -> p1
+    p1 -> p2
+    p2 -> p3
+    p3 -> p4
+    p4 -> p5
+    p5 -> p6
+    p6 -> p7
+    p7 -> p8
+    p8 -> p9
+    p9 -> p10
+    p10 -> p11
+    p11 -> p12
+    p12 -> p13
+    p13 -> p14
+    p14 -> p15
 
-    // The enclave's lifeline carries the extra room for the rows that follow a box.
-    e0 -> e1 -> e2 -> e3
-    e3 -> e4 [minlen=2]
-    e4 -> e5 -> e6
-    e6 -> e7 [minlen=2]
-    e7 -> e8 -> e9 -> e10 -> e11 -> e12 -> e13
-
-    { rank=same; c1;  h1;  e1;  p1  }
-    { rank=same; c2;  h2;  e2;  p2  }
-    { rank=same; c3;  h3;  e3;  p3  }
-    { rank=same; c4;  h4;  e4;  p4  }
-    { rank=same; c5;  h5;  e5;  p5  }
-    { rank=same; c6;  h6;  e6;  p6  }
-    { rank=same; c7;  h7;  e7;  p7  }
-    { rank=same; c8;  h8;  e8;  p8  }
-    { rank=same; c9;  h9;  e9;  p9  }
-    { rank=same; c10; h10; e10; p10 }
-    { rank=same; c11; h11; e11; p11 }
-    { rank=same; c12; h12; e12; p12 }
-    { rank=same; c13; h13; e13; p13 }
+    { rank=same; c1; r1; s1; u1; v1; p1 }
+    { rank=same; c2; r2; s2; u2; v2; p2 }
+    { rank=same; c3; r3; s3; u3; v3; p3 }
+    { rank=same; c4; r4; s4; u4; v4; p4 }
+    { rank=same; c5; r5; s5; u5; v5; p5 }
+    { rank=same; c6; r6; s6; u6; v6; p6 }
+    { rank=same; c7; r7; s7; u7; v7; p7 }
+    { rank=same; c8; r8; s8; u8; v8; p8 }
+    { rank=same; c9; r9; s9; u9; v9; p9 }
+    { rank=same; c10; r10; s10; u10; v10; p10 }
+    { rank=same; c11; r11; s11; u11; v11; p11 }
+    { rank=same; c12; r12; s12; u12; v12; p12 }
+    { rank=same; c13; r13; s13; u13; v13; p13 }
+    { rank=same; c14; r14; s14; u14; v14; p14 }
+    { rank=same; c15; r15; s15; u15; v15; p15 }
 
     // Messages. Solid is a request, dashed is its reply.
     edge [arrowhead=normal, arrowtail=normal, arrowsize=0.8, style=solid, color="#333333", weight=1]
 
-    c1  -> h1  [label="POST signing route,\nauth header"]
-    h2  -> e2  [label="same request\nover vsock"]
+    c1  -> r1  [label="POST signing route,\nauth header"]
+    r3  -> s3  [label="the route's\nsigning method"]
+    s5  -> u5  [label="DelegatedWallet\n(user, chain, address)"]
 
-    e4  -> p4  [label="get user\n(only when not cached)"]
-    e5  -> p5  [label="user and linked accounts", dir=back, style=dashed]
+    u6  -> v6  [label="GetUser\n(only when not cached)"]
+    v6  -> p6  [label="GET user"]
+    v7  -> p7  [label="user record", dir=back, style=dashed]
+    u7  -> v7  [label="user and linked accounts", dir=back, style=dashed]
 
-    e7  -> p7  [label="list this user's wallets\nat that address (only when\nnot on the cached record)"]
-    e8  -> p8  [label="wallet with its signers", dir=back, style=dashed]
+    u9  -> v9  [label="UserWalletsAt (only when\nnot on the record)"]
+    v9  -> p9  [label="GET wallets"]
+    v10 -> p10 [label="wallets", dir=back, style=dashed]
+    u10 -> v10 [label="wallet with its signers", dir=back, style=dashed]
 
-    e9  -> p9  [label="wallet RPC, with\nauthorization signature"]
-    e10 -> p10 [label="signature", dir=back, style=dashed]
+    s11 -> u11 [label="the wallet's Privy id", dir=back, style=dashed]
 
-    h11 -> e11 [label="200 with signature", dir=back, style=dashed]
-    c12 -> h12 [label="200 with signature", dir=back, style=dashed]
+    // The signing service calls the Privy service directly. The arrow is drawn in two
+    // pieces so that it runs straight across the user service's lifeline.
+    s12 -> u12 [label="Secp256k1Sign, PersonalSign\nor SolSignTransaction", arrowhead=none]
+    u12 -> v12
+    v12 -> p12 [label="POST wallet RPC, with\nauthorization signature"]
+    v13 -> p13 [label="signature", dir=back, style=dashed]
+    s13 -> u13 [label="signature", dir=back, style=dashed]
+    u13 -> v13 [dir=none, style=dashed]
+
+    r14 -> s14 [label="signature", dir=back, style=dashed]
+    c15 -> r15 [label="200 with signature", dir=back, style=dashed]
 }

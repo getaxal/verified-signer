@@ -2,6 +2,7 @@ package data
 
 import (
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -117,12 +118,18 @@ func (pu *PrivyUser) GetSolDelegatedWalletByAddress(address string) *LinkedAccou
 // that asking twice returns the wallet the user already has instead of minting a second
 // one they could split funds across.
 func (pu *PrivyUser) GetEthDelegatedWalletByExternalID(externalID string) *LinkedAccount {
+	return pu.GetDelegatedWalletByExternalID(ChainTypeEthereum, externalID)
+}
+
+// Fetches the users delegated wallet on a chain that carries an external id, or nil if the
+// user's record does not show one.
+func (pu *PrivyUser) GetDelegatedWalletByExternalID(chainType string, externalID string) *LinkedAccount {
 	if externalID == "" {
 		return nil
 	}
 
 	for _, acc := range pu.LinkedAccounts {
-		if acc.Delegated && acc.ChainType == "ethereum" && acc.ExternalID == externalID {
+		if acc.Delegated && acc.ChainType == chainType && acc.ExternalID == externalID {
 			return &acc
 		}
 	}
@@ -236,7 +243,7 @@ type AdditionalSigner struct {
 // wallet only on the very first provision and silently dropped afterwards. Purpose-built
 // wallets are created with NewCreateDelegatedEthWalletRequest instead.
 func NewCreateEthWalletRequest(delegatedSignerId string) *CreateWalletRequest {
-	return newCreateEmbeddedWalletRequest(ChainTypeEthereum, delegatedSignerId)
+	return NewCreateEmbeddedWalletRequest(ChainTypeEthereum, delegatedSignerId)
 }
 
 // Creates the request that provisions a user's embedded solana wallet.
@@ -244,10 +251,11 @@ func NewCreateEthWalletRequest(delegatedSignerId string) *CreateWalletRequest {
 // The same endpoint and the same shape as the eth one, with the same signer attached: it is
 // our key quorum among the wallet's signers that lets the enclave sign for it, on any chain.
 func NewCreateSolWalletRequest(delegatedSignerId string) *CreateWalletRequest {
-	return newCreateEmbeddedWalletRequest(ChainTypeSolana, delegatedSignerId)
+	return NewCreateEmbeddedWalletRequest(ChainTypeSolana, delegatedSignerId)
 }
 
-func newCreateEmbeddedWalletRequest(chainType string, delegatedSignerId string) *CreateWalletRequest {
+// Creates the request that provisions a user's embedded wallet on a chain, with a signer attached.
+func NewCreateEmbeddedWalletRequest(chainType string, delegatedSignerId string) *CreateWalletRequest {
 	return &CreateWalletRequest{
 		PrivyWalletCreateRequestWallets: []*CreateWalletData{
 			{
@@ -286,8 +294,14 @@ type WalletOwner struct {
 }
 
 func NewCreateDelegatedEthWalletRequest(privyId string, delegatedSignerId string, externalID string) *CreateWalletForOwnerRequest {
+	return NewCreateDelegatedWalletRequest(ChainTypeEthereum, privyId, delegatedSignerId, externalID)
+}
+
+// Creates the request that mints a wallet on a chain, owned by a user, with a signer attached
+// and an external id to find it by.
+func NewCreateDelegatedWalletRequest(chainType string, privyId string, delegatedSignerId string, externalID string) *CreateWalletForOwnerRequest {
 	return &CreateWalletForOwnerRequest{
-		ChainType:  "ethereum",
+		ChainType:  chainType,
 		ExternalID: externalID,
 		Owner:      &WalletOwner{UserID: privyId},
 		AdditionalSigners: []*AdditionalSigner{
@@ -315,6 +329,23 @@ type PrivyWallet struct {
 	PublicKey         string              `json:"public_key,omitempty"`
 	OwnerID           string              `json:"owner_id,omitempty"`
 	AdditionalSigners []*AdditionalSigner `json:"additional_signers,omitempty"`
+}
+
+// Renders a wallet for a log line: what it is, who owns it, and who may sign for it.
+//
+// The signer list is the point. Whether our key quorum is attached is the difference between
+// a wallet Axal can rebalance from and one only its user can ever move, and it is not
+// visible anywhere else in the logs.
+func (wallet *PrivyWallet) Summary() string {
+	signers := make([]string, 0, len(wallet.AdditionalSigners))
+	for _, signer := range wallet.AdditionalSigners {
+		if signer != nil {
+			signers = append(signers, signer.SignerID)
+		}
+	}
+
+	return fmt.Sprintf("{id:%q address:%q chain:%q external_id:%q owner_id:%q signers:[%s]}",
+		wallet.ID, wallet.Address, wallet.ChainType, wallet.ExternalID, wallet.OwnerID, strings.Join(signers, " "))
 }
 
 // Reports whether a key quorum is attached to the wallet as an additional signer.

@@ -7,11 +7,39 @@ sign with the wallet they named, and asks Privy to produce the signature.
 It has no network interface and no persistent storage. Everything it reaches, it reaches through
 the host process on the parent EC2 instance.
 
+Inside, the enclave is a router in front of three services:
+
+- the **user service**, which knows who a user is and which wallets they hold;
+- the **signing service**, which verifies a caller and gets a signature made;
+- the **Privy service**, which makes every call to Privy for the other two.
+
 This page describes the enclave as the code is today. Related pages:
 
 - [API.md](API.md): the HTTP contract, route by route.
+- [FLOWS.md](FLOWS.md): a diagram for each request flow, including the edge cases.
 - [PRIVY_ENDPOINTS.md](PRIVY_ENDPOINTS.md): every call the enclave makes to Privy.
 - [Host architecture](../../host/docs/ARCHITECTURE.md): the proxy on the other side of the vsock.
+
+## Contents
+
+| Section | What it covers |
+|---|---|
+| [System context](#system-context) | The enclave, the host and what they reach |
+| [Services](#services) | The three services, their interfaces and how they are connected |
+| [Routes](#routes) | Each route and the service method that serves it |
+| [Life of a signing request](#life-of-a-signing-request) | One request, step by step, across the services |
+| [Life of a wallet request](#life-of-a-wallet-request) | `GET /user` for a new user, step by step |
+| [Authentication](#authentication) | The JWT and HMAC checks |
+| [The user service](#the-user-service) | The cache, the four wallets every user is owed, checking a wallet, one request per user at a time |
+| [The signing service](#the-signing-service) | What each signing route does |
+| [The Privy service](#the-privy-service) | The calls to Privy and the authorization signature |
+| [What the enclave checks before it signs](#what-the-enclave-checks-before-it-signs) | The checks, and what is not checked |
+| [Startup](#startup), [Configuration and secrets](#configuration-and-secrets) | How the process starts and where its secrets come from |
+| [Attestation](#attestation) | The attestation routes |
+| [Concurrency](#concurrency) | What is shared, and what holds across enclaves |
+| [Errors and logging](#errors-and-logging) | Error bodies and what is logged |
+| [Code map](#code-map), [Build and deploy](#build-and-deploy), [Tests](#tests) | Where things are and how to run them |
+| [Limits of the current design](#limits-of-the-current-design) | What the design does not protect against |
 
 ## Terms
 
@@ -20,6 +48,10 @@ This page describes the enclave as the code is today. Related pages:
 | vsock | The socket family a Nitro Enclave uses to talk to its parent instance. An address is a context id (CID) and a port. The parent is CID 3. This enclave is launched as CID 5. |
 | Delegated wallet | A Privy wallet that a user owns and that has Axal's key quorum attached as an additional signer. Only delegated wallets can be signed with here. |
 | Key quorum | Privy's name for a set of authorization keys or users that can authorize actions on a wallet. The enclave holds the private authorization key for Axal's quorum. |
+| First wallet | The user's own wallet on a chain: one on Ethereum and one on Solana. |
+| Purpose wallet | An additional wallet named by what it is for. Every user is owed a `wealth_plan` wallet on Ethereum and one on Solana. |
+| Tag | A purpose wallet's Privy external id, such as `<user id>-wealth_plan`. A first wallet has none. It is how a wallet is found again and how a caller tells the wallets apart. |
+| Service | One of the three Go interfaces the enclave's logic is split into: `users.Service`, `signing.Service` and `privy.Service`. |
 | EIF | Enclave image file: the Docker image converted into the form a Nitro Enclave boots. |
 | PCR | A measurement of the enclave image, reported in an attestation document. |
 | NSM | The Nitro Secure Module, the device inside the enclave that produces attestation documents. |
@@ -49,124 +81,163 @@ On the two TLS channels the enclave verifies the server's certificate for the ho
 expects, so the host can delay or drop that traffic but cannot read it or stand in for the
 server.
 
-## What the enclave checks before it signs
+## Services
 
-Before a signature is requested from Privy, the enclave establishes three things:
+Behind the routes the enclave is three services. Each one is a Go interface, and whatever uses
+a service holds the interface, never the type behind it.
 
-1. **Who is asking.** A Privy JWT on the user routes, an HMAC on the Axal routes.
-2. **That the wallet is that user's.** The request names a wallet by address. The address must
-   resolve to a wallet Privy lists under the user.
-3. **That Axal may sign with it.** Axal's key quorum must be among the wallet's signers, on the
-   chain the route is for.
+![The router calling the signing service and the user service, the signing service asking the user service for a wallet, and both of them calling Privy through the one Privy service](diagrams/services.png)
 
-It does not look at what is being signed. A hash is opaque. A Solana transaction is checked for
-base64 and size, and is not parsed. A personal message is checked for encoding and size. Whether
-a given transaction is one the user would want is decided by whoever holds the credential: the
-user for a JWT, the Axal backend for the HMAC key.
+Each arrow is labelled with the interface the call goes through.
 
-Earlier diagrams of this system, and the READMEs, show a transaction verifier inside the enclave
-that checks each request against user-defined rules before it reaches the signer. That package,
-`enclave/verifier`, was removed in commit `198ecb7` and is not on `main`. Nothing in the enclave
-plays that role today.
-
-## Startup
-
-[cmd/main.go](../cmd/main.go) runs these steps in order. A failure in any of them stops the
-process.
-
-1. Parse `-config`. The default is `config.yaml`; the image passes `/config.yaml`.
-2. `LoadTEEConfig` reads the environment and the vsock ports from the file. It fails if the
-   environment is empty or if the Secrets Manager, Privy or router port is zero.
-3. Fetch AWS credentials. In `prod`, `staging` and `dev` these are the instance role's
-   temporary credentials, read from instance metadata (IMDSv2) through the host. In `local` they
-   come from `config.yaml`.
-4. Read the secret `<environment>/axal` from Secrets Manager. In `local` the HMAC key comes from
-   `config.yaml` instead.
-5. Refuse to start if the HMAC key is empty. An empty key would make every HMAC forgeable.
-6. Read the secret `<environment>/privy` (`dev/privy` when the environment is `local`) and
-   require its app id, app secret, authorization key and JWT verification key.
-7. `InitNewPrivyClient` builds the HTTPS client for Privy and the user cache.
-8. `router.InitRouter` listens on the router vsock port and serves.
-
-Two consequences:
-
-- **The host must be running first.** Steps 3, 4 and 6 go through the host's forwarders.
-- **Secrets are read once.** Rotating one takes an enclave restart.
-
-The Secrets Manager client in [common/aws/secret_manager](../../common/aws/secret_manager/secret_manager.go)
-signs its own requests (AWS Signature Version 4) and uses no AWS SDK.
-
-## Configuration and secrets
-
-`config.yaml` is not in the repository (`*.yaml` is ignored). The Dockerfile copies
-`enclave/config.yaml` into the image, so its contents are part of what the image measurements
-cover.
-
-| Key | Meaning |
-|---|---|
-| `environment` | `prod`, `staging`, `dev` or `local`. Selects the secret names and whether JWT expiry is enforced. |
-| `ports.aws_secret_manager_vsock_port` | vsock port the host forwards to Secrets Manager. |
-| `ports.privy_api_vsock_port` | vsock port the host forwards to Privy. |
-| `ports.router_vsock_port` | vsock port the enclave serves its API on. |
-| `ports.ec2_creds_vsock_port` | vsock port the host forwards to instance metadata. Not checked for zero at startup. |
-| `region` | Defaults to `us-east-2`. Nothing reads it after that: the Secrets Manager endpoint is `us-east-2` on both sides when instance-role credentials are used. |
-| `axal.axal_request_secret_key` | `local` only. The HMAC key. |
-| `aws_credentials.*` | `local` only. `access_key`, `access_secret`, `session_token`, `region`. |
-
-Secrets held in AWS Secrets Manager, as JSON:
-
-| Secret | Field | Used for |
+| Service | Package | What it owns |
 |---|---|---|
-| `<env>/axal` | `axal_request_secret_key` | The HMAC key for the `/axal` routes. |
-| `<env>/privy` | `app_id`, `app_secret` | Basic auth on every Privy call. `app_id` is also the audience a user JWT must carry. |
-| | `jwt_verification_key` | The PEM public key user JWTs are verified against. |
-| | `delegated_actions_key` | The private authorization key, in Privy's `wallet-auth:` form, that signs RPC requests. |
-| | `key_id` | The id of Axal's key quorum. Attached to wallets as their additional signer and looked for on a wallet before signing. Not checked at startup. |
+| User service | [privy-signer/users](../privy-signer/users/) | Everything about a user's record: reading it, the user cache, checking which wallets a user holds, creating the ones they are owed, and deciding whether an address a caller named is a wallet Axal may sign with for that user. |
+| Signing service | [privy-signer/signing](../privy-signer/signing/) | One method per signing route. It verifies the caller, asks the user service for the wallet the request names, and has the Privy service sign with it. |
+| Privy service | [privy-signer/privy](../privy-signer/privy/) | Every call the enclave makes to Privy's REST API, one method per kind of call. |
+
+The split gives four rules:
+
+1. **Only the user service creates a wallet**, and only it holds the user cache.
+2. **Only the Privy service talks to Privy.** The other two services call its methods.
+3. **The signing service keeps no state** and decides nothing about wallets. It asks.
+4. **`cmd/main.go` is where the services are put together.** It builds the Privy service, then
+   the user service on top of it, then the signing service on top of both, and hands them to
+   the router.
+
+The cache and the HTTP client for Privy are private to their packages, so the first two rules
+cannot be broken from outside them.
+
+How they are connected:
+
+| From | To | Through | For |
+|---|---|---|---|
+| Router | User service | `users.Service` | `GetUser` for `GET /user`, `CreateWallet` for `POST /user/wallet` |
+| Router | Signing service | `signing.Service` | The five signing routes |
+| Signing service | User service | `users.Service` | `DelegatedWallet`: the wallet a request names, checked against the user |
+| User service | Privy service | `privy.Service` | Reading users, creating and looking up wallets |
+| Signing service | Privy service | `privy.Service` | The signing calls |
+| Router and signing service | Request verifier | `Authenticator` | JWT and HMAC checks, by `auth.Verifier` in [privy-signer/auth](../privy-signer/auth/) |
+
+### users.Service
+
+Declared in [users/service.go](../privy-signer/users/service.go).
+
+| Method | What it does | Which wallets it creates |
+|---|---|---|
+| `GetUser(privyID)` | Returns the user with all four of their wallets. It fails if any could not be created. | All four: the first wallet and the `wealth_plan` wallet on each chain |
+| `CreateWallet(privyID, purpose)` | Provisions an additional Ethereum wallet for a purpose. Asking again returns the same wallet. | The Ethereum first wallet, and the wallet asked for |
+| `DelegatedWallet(privyID, chain, address)` | Returns the user's wallet at an address on a chain, if Axal may sign with it. Anything else is an error. | None. It only looks. |
+
+Every method answers when its work is done. Nothing is left running in the background. See
+[The wallets every user is owed](#the-wallets-every-user-is-owed) and
+[One request per user at a time](#one-request-per-user-at-a-time).
+
+### signing.Service
+
+Declared in [signing/service.go](../privy-signer/signing/service.go). It has one method per
+signing route.
+
+| Method | Credential | Chain | Privy service method it calls |
+|---|---|---|---|
+| `UserEthSecp256k1Sign` | User JWT | Ethereum | `Secp256k1Sign` |
+| `AxalEthSecp256k1Sign` | Axal HMAC | Ethereum | `Secp256k1Sign` |
+| `AxalEthPersonalSign` | Axal HMAC | Ethereum | `PersonalSign` |
+| `UserSolSignTransaction` | User JWT | Solana | `SolSignTransaction` |
+| `AxalSolSignTransaction` | Axal HMAC | Solana | `SolSignTransaction` |
+
+### privy.Service
+
+Declared in [privy/service.go](../privy-signer/privy/service.go). It is the one interface for
+Privy.
+
+| Method | Privy endpoint | Called by |
+|---|---|---|
+| `GetUser` | `GET /v1/users/{user_id}` | User service |
+| `CreateEmbeddedWallet` | `POST /v1/users/{user_id}/wallets` | User service |
+| `CreateWallet` | `POST /v1/wallets`, on Ethereum or Solana | User service |
+| `WalletByExternalID` | `GET /v1/wallets/ext_wal_<external_id>` | User service |
+| `UserWalletsAt` | `GET /v1/wallets?user_id=…&address=…` | User service |
+| `Secp256k1Sign` | `POST /v1/wallets/{wallet_id}/rpc` | Signing service |
+| `PersonalSign` | `POST /v1/wallets/{wallet_id}/rpc` | Signing service |
+| `SolSignTransaction` | `POST /v1/wallets/{wallet_id}/rpc` | Signing service |
+
+Each call is described in [PRIVY_ENDPOINTS.md](PRIVY_ENDPOINTS.md), with links to Privy's
+documentation.
 
 ## Routes
 
 All routes are registered in [router/router.go](../router/router.go) under `/api/v1`.
 
-| Route | Auth | What it does |
-|---|---|---|
-| `GET /health/ping` | None | Liveness check. |
-| `GET /attest/bytes/:nonce` | None | The raw attestation document, hex encoded. |
-| `GET /attest/doc/:nonce` | None | The attestation document, verified and parsed by the enclave. |
-| `GET /user` | JWT | Returns the user. Provisions their first Ethereum and Solana wallets. |
-| `POST /user/wallet` | JWT | Provisions an additional Ethereum wallet for a named purpose. |
-| `POST /user/signer/eth/secp256k1Sign` | JWT | Signs a hash. |
-| `POST /user/signer/solana/signTransaction` | JWT | Signs a Solana transaction. |
-| `POST /axal/signer/eth/secp256k1Sign` | HMAC | Signs a hash. |
-| `POST /axal/signer/eth/personalSign` | HMAC | Signs an EIP-191 personal message. |
-| `POST /axal/signer/solana/signTransaction` | HMAC | Signs a Solana transaction. |
+| Route | Auth | Served by | What it does |
+|---|---|---|---|
+| `GET /health/ping` | None | Router | Liveness check. |
+| `GET /attest/bytes/:nonce` | None | Attestation | The raw attestation document, hex encoded. |
+| `GET /attest/doc/:nonce` | None | Attestation | The attestation document, verified and parsed by the enclave. |
+| `GET /user` | JWT | `users.Service.GetUser` | Returns the user. Provisions all four of their wallets. |
+| `POST /user/wallet` | JWT | `users.Service.CreateWallet` | Provisions an additional Ethereum wallet for a named purpose. |
+| `POST /user/signer/eth/secp256k1Sign` | JWT | `signing.Service.UserEthSecp256k1Sign` | Signs a hash. |
+| `POST /user/signer/solana/signTransaction` | JWT | `signing.Service.UserSolSignTransaction` | Signs a Solana transaction. |
+| `POST /axal/signer/eth/secp256k1Sign` | HMAC | `signing.Service.AxalEthSecp256k1Sign` | Signs a hash. |
+| `POST /axal/signer/eth/personalSign` | HMAC | `signing.Service.AxalEthPersonalSign` | Signs an EIP-191 personal message. |
+| `POST /axal/signer/solana/signTransaction` | HMAC | `signing.Service.AxalSolSignTransaction` | Signs a Solana transaction. |
 
-Request and response bodies are in [API.md](API.md).
+A handler checks that the `auth` header is present and that the body has the right shape, then
+calls one service method and writes its answer. Request and response bodies are in
+[API.md](API.md).
 
 ## Life of a signing request
 
-![A signing request passing from the caller through the host to the enclave, the enclave's calls to Privy, and the signature returning the same way](diagrams/signing-request.png)
+![A signing request passing from the caller to the router, the signing service, the user service and the Privy service, with the Privy service's calls to Privy, and the signature returning the same way](diagrams/signing-request.png)
 
-Solid arrows are requests and dashed arrows are replies. The first two calls to Privy are made only
-when the cache cannot answer.
+Solid arrows are requests and dashed arrows are replies. The caller reaches the router through
+the host, which is left out here. The user service's two calls to Privy are made only when its
+cache cannot answer. A signing request never creates a wallet.
 
-Step by step, for every signing route:
+| Step | Where | What happens | If it fails |
+|---|---|---|---|
+| 1 | Router | A request with no `auth` header is rejected. | `401` |
+| 2 | Router | The JSON body is bound and its shape validated. This runs before the credential is verified. | `400` |
+| 3 | Signing service | The credential is verified. A JWT yields the user's Privy id from its `sub` claim. An HMAC covers the user id the body names. | `401` |
+| 4 | User service | The user is read, from the cache or from Privy. Nothing is created. | Privy's status |
+| 5 | User service | `wallet_address` is matched to one of the user's delegated wallets on the route's chain. The chain comes from the route, never from the request. A user with no wallet on that chain is refused here. | `400` |
+| 6 | Privy service | The signing request is signed with the authorization key and posted to Privy. | Privy's status and message |
+| 7 | Router | Privy's answer is returned. | |
 
-1. The handler rejects a request with no `auth` header: `401`.
-2. It binds the JSON body and validates its shape: `400`. This runs before the credential is
-   verified.
-3. The credential is verified. A JWT yields the user's Privy id from its `sub` claim. An HMAC
-   covers the user id the body names.
-4. The user is read, from the cache or from Privy. If they have no wallet on the route's chain,
-   one is created and the request waits for it. If they have none on the other chain, one is
-   created in the background and the request does not wait.
-5. `wallet_address` is resolved to one of that user's delegated wallets on the chain the route
-   is for. The chain comes from the route, never from the request.
-6. The RPC body is built, signed with the authorization key and posted to Privy.
-7. Privy's answer is returned. A Privy error is passed through with Privy's status and message.
+A request for a wallet the user does not hold on the route's chain is refused at step 5, and
+nothing is created. That case has its own diagram in
+[FLOWS.md](FLOWS.md#a-wallet-the-user-does-not-hold-on-that-chain).
 
-`GET /user` and `POST /user/wallet` verify the JWT first and validate the body second.
+## Life of a wallet request
+
+`GET /user` is where a user's wallets are created. This is the call for a new user, who has
+none of the four.
+
+![GET /user for a new user: the router verifies the JWT, the user service takes the user's lock, reads the user, creates the two first wallets together, looks up and creates the two wealth plan wallets together, reads the user again, writes the record and answers with four wallets](diagrams/wallets-new-user.png)
+
+| Step | Where | What happens | If it fails |
+|---|---|---|---|
+| 1 | Router | A request with no `auth` header is rejected, and the JWT is verified. | `401` |
+| 2 | User service | A user who is cached with all four wallets is returned at once. Otherwise this user's lock is taken. | |
+| 3 | User service | The user is read, from the cache or from Privy. | Privy's status |
+| 4 | User service | The first wallets that are missing are created, at the same time. | The create's error |
+| 5 | User service | The wealth plan wallets the record does not show are looked up by tag, and created if they are not there, at the same time. | The lookup's or the create's error |
+| 6 | User service | The user is read once more, for the new wallets' HD indexes. | The wallets are returned with `wallet_index: -1` |
+| 7 | User service | The record is written to the cache and the lock is given back. | |
+| 8 | Router | The user is returned with all four wallets. | |
+
+Every wallet is created with the same signer, Axal's key quorum.
+
+The cases where some wallets already exist, where a create fails, and where two requests
+arrive at once each have a diagram in [FLOWS.md](FLOWS.md#wallet-edge-cases).
+
+`POST /user/wallet` is shorter: the router verifies the JWT and validates the body, and
+`CreateWallet` finds or creates the Ethereum wallet for that purpose.
 
 ## Authentication
+
+Both checks are made by `auth.Verifier` in [auth/verifier.go](../privy-signer/auth/verifier.go).
+The router uses it for the two user routes. The signing service uses it for the signing routes.
 
 ### User routes: Privy JWT
 
@@ -198,68 +269,20 @@ Each preimage covers what is signed, the user and the wallet, so none of the thr
 changed under a valid HMAC. The preimage carries no timestamp or nonce. A captured request can
 therefore be sent again, and yields a signature over the same payload.
 
-## Wallets
+## The user service
 
 The enclave holds no wallet keys. Privy holds them, and signs when a request arrives with a
-valid authorization signature from a key quorum attached to the wallet.
+valid authorization signature from a key quorum attached to the wallet. What the user service
+holds is knowledge: which wallets a user has, and which of them Axal may sign with.
 
-**What a user's wallets are.** They come from the `linked_accounts` of the Privy user record. A
-wallet is signable when its entry has `delegated: true` and the route's `chain_type`.
-
-**Provisioning.** Every route that reads a user creates the first wallets they are missing, on
-both chains. What differs is which create the request waits for:
-
-| Route | Ethereum | Solana |
-|---|---|---|
-| `GET /user` | Waits | Waits |
-| `POST /user/wallet` | Waits | In the background |
-| Ethereum signing | Waits | In the background |
-| Solana signing | In the background | Waits |
-
-A route waits only for the chain it needs. The other chain's wallet is created in a background
-goroutine, so a signature on one chain never waits while a wallet is created on the other and is
-never slowed by a create that keeps failing there. `GET /user` waits for both, because its
-response is where a caller learns the addresses. For a user who is owed both, it sends the two
-creates at the same time, so the call takes as long as the slower create and not the two
-together.
-
-| Wallet | Created when | If the create fails while a request waits | If it fails in the background |
-|---|---|---|---|
-| First Ethereum wallet | The user has no delegated Ethereum wallet | The request fails | Logged, and not tried in the background again for 1 minute |
-| Solana wallet | The user has no delegated Solana wallet and no embedded Solana wallet at all | The request carries on without it, and the create is not tried again for 1 minute | Logged, and not tried again for 1 minute |
-
-`GET /user` returns the Ethereum wallets in the same response, which is why a failed Solana
-create is not allowed to fail it. A request that is waiting for an Ethereum wallet always gets
-an attempt, whatever happened in the background.
-
-Neither create depends on the other. When `GET /user` fails because the Ethereum create failed,
-it answers at once, and the Solana create it started alongside still runs to its end. That
-wallet is on the record for the next read.
-
-**Purpose wallets.** `POST /user/wallet` creates an additional Ethereum wallet named by purpose.
-The purpose maps to the Privy external id `<DID subject>-<purpose>`. Four guards keep a repeated
-or concurrent request from creating a second wallet. They are described in
-[API.md](API.md#repeat-calls-are-safe).
-
-**Resolving an address.** [privy_signing_manager.go](../privy-signer/privy_signing_manager.go)
-looks for the address on the user's cached record first. If it is not there as a delegated
-wallet on the route's chain, the enclave asks Privy for this user's wallets at that address and
-accepts the result only when all of these hold:
-
-1. Privy returned it under this user's id.
-2. The returned address matches the one asked for.
-3. Axal's key quorum is among its additional signers, and it is on the route's chain.
-4. If it carries an external id, that id is one this enclave would assign to this user.
-
-There is no default wallet and no fallback. An address that fails is refused with `400`.
-
-**Comparing addresses.** Ethereum addresses are compared without regard to case. Solana
-addresses are base58, where case is part of the value, and are compared exactly.
+A user's wallets come from the `linked_accounts` of their Privy user record. A wallet is
+signable when its entry has `delegated: true` and the chain a route is for.
 
 ### The user cache
 
-One in-memory cache, in [privy_client.go](../privy-signer/privy_client.go), holds user records
-and through them the wallets.
+One in-memory cache holds user records and through them the wallets. It lives inside the user
+service, in [users/cache.go](../privy-signer/users/cache.go), and nothing outside that service
+can reach it.
 
 | Property | Value |
 |---|---|
@@ -268,17 +291,199 @@ and through them the wallets.
 | Reads extend the lifetime | No |
 | Written by | A user read, a wallet create, and an address resolved at Privy |
 
-A failed Solana create does not shorten a record's lifetime. Its retry is timed separately, so
-the record Ethereum signing relies on is not read from Privy again because of it.
+A record is handed out as the caller's own copy. A change is made by writing a new record, and
+never by altering one in place.
 
 Delegation state is cached with everything else. Revoking a wallet's delegation can take up to
-2 hours to show here, but Privy checks the signer on every RPC call, so a revoked wallet is
+2 hours to show here, but Privy checks the signer on every signing call, so a revoked wallet is
 refused there.
 
-## Signing at Privy
+### The wallets every user is owed
 
-Every signature is one `POST /v1/wallets/{wallet_id}/rpc` to Privy. The request carries a
-`privy-authorization-signature` header, built by
+Every user is owed four wallets. `GetUser` creates the ones that are missing before it
+answers, so a successful `GET /user` always carries all four.
+
+| Wallet | Chain | Tag | Created through |
+|---|---|---|---|
+| First wallet | Ethereum | None | `POST /v1/users/{id}/wallets` |
+| First wallet | Solana | None | `POST /v1/users/{id}/wallets` |
+| `wealth_plan` wallet | Ethereum | `<user id>-wealth_plan` | `POST /v1/wallets` |
+| `wealth_plan` wallet | Solana | `<user id>-wealth_plan-solana` | `POST /v1/wallets` |
+
+The two lists are in the code: first wallets in
+[users/first_wallets.go](../privy-signer/users/first_wallets.go), purpose wallets in
+[users/purpose_wallets.go](../privy-signer/users/purpose_wallets.go). A chain or a purpose is
+added by adding an entry.
+
+![A user who is cached with nothing left to create is returned at once. Otherwise the user's lock is taken, the user is read, the missing first wallets are created at the same time, then the missing wealth plan wallets are found or created at the same time, and the call fails if any wallet could not be made](diagrams/first-wallets.png)
+
+**One signer on all four.** Every wallet is created with Axal's key quorum as its signer, the
+same one for each. That is what lets the enclave sign with any of them using its one
+authorization key. How each wallet is checked for it afterwards is in
+[FLOWS.md](FLOWS.md#the-signer-on-every-wallet).
+
+**Two steps, each done at the same time.** The first wallets come first, because Privy will
+not create a user's second wallet on a chain before their first exists. Then the purpose
+wallets. Within a step each wallet is one piece of work on its own goroutine, and `GetUser`
+waits for all of them. Nothing is left running when it returns.
+
+**If any wallet cannot be created, the call fails.** It returns the error from the create:
+Privy's own status and message, or `500`. No user is returned.
+
+**A repeat call creates only what is missing.** A wallet that was created is kept on the
+record even when the call fails over another one, so the next call does not ask Privy for it
+again.
+
+**Who creates what:**
+
+| Call | First wallets | Purpose wallets |
+|---|---|---|
+| `GET /user` | Both chains | `wealth_plan` on both chains |
+| `POST /user/wallet` | Ethereum only | The Ethereum wallet for the purpose asked for |
+| Signing routes | None | None |
+
+A signing route does not create a wallet because a caller cannot sign without the wallet's
+address, and `GET /user` is the only route that returns one.
+
+#### First wallets
+
+| Chain | The user is owed one when |
+|---|---|
+| Ethereum | They have no delegated Ethereum wallet without a tag. |
+| Solana | They have no delegated Solana wallet without a tag, and no embedded Solana wallet at all. |
+
+A user whose embedded Solana wallet was made without Axal's signer is not owed one. Privy
+creates nothing for a chain the user already holds a wallet on, so there is nothing a create
+could do for them. `GET /user` returns `200` for them, with that wallet shown as
+`delegated: false`.
+
+After a create answers, the user service takes that chain's wallets from Privy's answer and
+adds them to the record. It then checks that a delegated wallet on that chain is really there.
+A wallet that came back without Axal's signer counts as a failed create.
+
+A purpose wallet is delegated and on the chain too, so it is told from the first wallet by
+its tag. Without that, a user's wealth plan wallet would pass for their first wallet.
+
+#### Purpose wallets
+
+A purpose wallet is known to Privy by its tag, the external id
+`<DID subject>-<purpose>`, with `-solana` after it on Solana. Privy keeps external ids unique
+per app and write-once, which is why the two chains cannot share one and why Ethereum keeps
+the plain form its existing wallets already carry.
+
+A duplicate purpose wallet would be a second address that may already hold money, so four
+guards keep a repeated or concurrent request from creating one:
+
+| Guard | Holds across enclaves |
+|---|---|
+| Requests for one user take turns in this enclave, so a second request for the same purpose finds the wallet the first one made. | No |
+| The create is skipped when the user's record already carries that tag. | No |
+| Privy is asked for the wallet by its tag before anything is created. | Yes |
+| The create carries an idempotency key derived from the tag, and Privy keeps external ids unique per app. | Yes |
+
+If the create fails, the service looks the wallet up by its tag once more before reporting
+the failure, because a create can land at Privy and still come back as an error.
+
+Privy's user record does not list the tag, and may not list a wallet at all until some time
+after it was made. So when a wallet that was found or made is not on the record in hand, the
+record is read from Privy once more, to take the wallet's HD index from it. What only the
+enclave knows is kept across that read: the tags, and any wallet Privy's record has not caught
+up with. A wallet that is still not listed is returned with `wallet_index: -1`.
+
+`POST /user/wallet` is the older way to get a purpose wallet, and still works. It creates
+Ethereum wallets only. Asking it for `wealth_plan` returns the same wallet `GET /user` reports.
+The request and response are in [API.md](API.md#repeat-calls-are-safe).
+
+Two creates open at Privy at once for one user is assumed to be safe and has not yet been run
+against Privy. See [PRIVY_ENDPOINTS.md](PRIVY_ENDPOINTS.md).
+
+### Checking a wallet a caller named
+
+`DelegatedWallet` in [users/service.go](../privy-signer/users/service.go) is what the signing
+service calls before every signature. It looks for the address on the user's cached record
+first. If it is not there as a delegated wallet on the route's chain, it asks Privy for this
+user's wallets at that address and accepts the result only when all of these hold:
+
+1. Privy returned it under this user's id.
+2. The returned address matches the one asked for.
+3. Axal's key quorum is among its additional signers, and it is on the route's chain.
+4. If it carries an external id, that id is one this enclave would assign to this user.
+
+A wallet accepted this way is added to the cached record, so the next signature with it needs
+no lookup. There is no default wallet and no fallback. An address that fails is refused with
+`400`.
+
+Ethereum addresses are compared without regard to case. Solana addresses are base58, where case
+is part of the value, and are compared exactly.
+
+### Merging Privy's answers into a record
+
+Privy answers a wallet create with the whole user, not only the new wallet. The merge in
+[users/cache.go](../privy-signer/users/cache.go) is safe to repeat:
+
+| Account | Matched on | Effect |
+|---|---|---|
+| A wallet Privy holds, which carries an id | Its id | One already on the record is refreshed. A new one is added. |
+| Anything else: an email, a wallet linked from outside, a social login | Its type, chain and address | Added only as far as the record is short of it. |
+
+A user's record is written only while that user's lock is held, and a write always starts from
+the record in the cache at that moment and produces a new one.
+
+### One request per user at a time
+
+The user service has one lock per user, in [users/locks.go](../privy-signer/users/locks.go). It
+is the only lock in the enclave's own code. Whoever holds a user's lock is the only one reading
+that user's record from Privy or changing it.
+
+| Work | Takes the user's lock |
+|---|---|
+| Returning a user who is cached with nothing left to create | No |
+| Looking up a wallet for a signature, for a cached user | No |
+| Reading a user from Privy | Yes |
+| Creating a first wallet or a purpose wallet | Yes |
+| Adding a wallet found at Privy to the cached record | Yes |
+
+A second request for the same user waits its turn, and then finds what the first one did: the
+record it fetched and the wallets it created. So a repeated or concurrent request gets the same
+answer and never a second wallet. Requests for different users never wait on each other.
+
+A signature for a cached user takes no lock, so it does not wait while `GET /user` is creating
+that user's wallets.
+
+## The signing service
+
+Every signing route does the same three things, in
+[signing/eth.go](../privy-signer/signing/eth.go) and
+[signing/sol.go](../privy-signer/signing/sol.go):
+
+1. **Verify the caller.** A JWT on the user routes, an HMAC on the Axal routes.
+2. **Ask the user service for the wallet.** `DelegatedWallet` with the user, the route's chain
+   and the address from the request. If it refuses, its error is returned and nothing is signed.
+3. **Call the Privy service** with the wallet's Privy id and what is to be signed, and return
+   its answer.
+
+The signing service keeps no state. It does not look at what is being signed, it does not
+cache, it never causes a wallet to be created, and it makes no call to Privy of its own.
+
+## The Privy service
+
+The Privy service is the enclave's client for Privy's REST API. It makes the calls and nothing
+else: it has no cache and no opinion on when a call should be made.
+
+| | |
+|---|---|
+| Transport | TLS from inside the enclave, carried to Privy through the host's vsock forwarder |
+| Timeout | 30 seconds |
+| Retries | None |
+| Credential on every call | The `privy-app-id` header and the app id and secret as HTTP Basic auth |
+
+**Errors.** When Privy answers with a status other than `200`, the caller gets that status and
+Privy's own message. When a call could not be made, or its answer could not be read, the caller
+gets a `500`. A `404` for a wallet looked up by external id is the ordinary answer for a wallet
+that does not exist yet, and is not an error.
+
+**The authorization signature.** Every signing call is one `POST /v1/wallets/{wallet_id}/rpc`.
+It carries a `privy-authorization-signature` header, built by
 [authorization_signature](../privy-signer/authorization_signature/authorization_signature.go):
 
 1. Wrap the request as `{version: 1, method: "POST", url, body, headers: {"privy-app-id": …}}`.
@@ -288,6 +493,85 @@ Every signature is one `POST /v1/wallets/{wallet_id}/rpc` to Privy. The request 
 
 Key parsing and hashing run in locked memory buffers that are destroyed after each signature.
 The key string itself stays in the process's configuration for its lifetime.
+
+The body sent to Privy is the caller's `method` and `params`, with the enclave's own fields
+(`privy_id`, `wallet_address`, `purpose`) removed. A Solana answer that carries no signed
+transaction is refused with a `500` and is not passed on.
+
+## What the enclave checks before it signs
+
+Before a signature is requested from Privy, the enclave establishes three things:
+
+| Check | Made by |
+|---|---|
+| **Who is asking.** A Privy JWT on the user routes, an HMAC on the Axal routes. | Signing service |
+| **That the wallet is that user's.** The request names a wallet by address. The address must resolve to a wallet Privy lists under the user. | User service |
+| **That Axal may sign with it.** Axal's key quorum must be among the wallet's signers, on the chain the route is for. | User service |
+
+It does not look at what is being signed. A hash is opaque. A Solana transaction is checked for
+base64 and size, and is not parsed. A personal message is checked for encoding and size. Whether
+a given transaction is one the user would want is decided by whoever holds the credential: the
+user for a JWT, the Axal backend for the HMAC key.
+
+Earlier diagrams of this system show a transaction verifier inside the enclave that checks each
+request against user-defined rules before it reaches the signer. That package,
+`enclave/verifier`, was removed in commit `198ecb7` and is not on `main`. Nothing in the enclave
+plays that role today.
+
+## Startup
+
+[cmd/main.go](../cmd/main.go) runs these steps in order. A failure in any of them stops the
+process.
+
+1. Parse `-config`. The default is `config.yaml`; the image passes `/config.yaml`.
+2. `LoadTEEConfig` reads the environment and the vsock ports from the file. It fails if the
+   environment is empty or if the Secrets Manager, Privy or router port is zero.
+3. Fetch AWS credentials. In `prod`, `staging` and `dev` these are the instance role's
+   temporary credentials, read from instance metadata (IMDSv2) through the host. In `local` they
+   come from `config.yaml`.
+4. Read the secret `<environment>/axal` from Secrets Manager. In `local` the HMAC key comes from
+   `config.yaml` instead.
+5. Refuse to start if the HMAC key is empty. An empty key would make every HMAC forgeable.
+6. Read the secret `<environment>/privy` (`dev/privy` when the environment is `local`) and
+   require its app id, app secret, authorization key and JWT verification key.
+7. Build the Privy service, the request verifier, the user service and the signing service, in
+   that order.
+8. `router.InitRouter` listens on the router vsock port and serves.
+
+Two consequences:
+
+- **The host must be running first.** Steps 3, 4 and 6 go through the host's forwarders.
+- **Secrets are read once.** Rotating one takes an enclave restart.
+
+The Secrets Manager client in [common/aws/secret_manager](../../common/aws/secret_manager/secret_manager.go)
+signs its own requests (AWS Signature Version 4) and uses no AWS SDK.
+
+## Configuration and secrets
+
+`config.yaml` is not in the repository (`*.yaml` is ignored). The Dockerfile copies
+`enclave/config.yaml` into the image, so its contents are part of what the image measurements
+cover.
+
+| Key | Meaning |
+|---|---|
+| `environment` | `prod`, `staging`, `dev` or `local`. Selects the secret names and whether JWT expiry is enforced. |
+| `ports.aws_secret_manager_vsock_port` | vsock port the host forwards to Secrets Manager. |
+| `ports.privy_api_vsock_port` | vsock port the host forwards to Privy. |
+| `ports.router_vsock_port` | vsock port the enclave serves its API on. |
+| `ports.ec2_creds_vsock_port` | vsock port the host forwards to instance metadata. Not checked for zero at startup. |
+| `region` | Defaults to `us-east-2`. Nothing reads it after that: the Secrets Manager endpoint is `us-east-2` on both sides when instance-role credentials are used. |
+| `axal.axal_request_secret_key` | `local` only. The HMAC key. |
+| `aws_credentials.*` | `local` only. `access_key`, `access_secret`, `session_token`, `region`. |
+
+Secrets held in AWS Secrets Manager, as JSON:
+
+| Secret | Field | Used for | Used by |
+|---|---|---|---|
+| `<env>/axal` | `axal_request_secret_key` | The HMAC key for the `/axal` routes. | Request verifier |
+| `<env>/privy` | `app_id`, `app_secret` | Basic auth on every Privy call. `app_id` is also the audience a user JWT must carry. | Privy service, request verifier |
+| | `jwt_verification_key` | The PEM public key user JWTs are verified against. | Request verifier |
+| | `delegated_actions_key` | The private authorization key, in Privy's `wallet-auth:` form, that signs signing requests. | Privy service |
+| | `key_id` | The id of Axal's key quorum. Attached to wallets as their additional signer and looked for on a wallet before signing. Not checked at startup. | User service |
 
 ## Attestation
 
@@ -302,56 +586,26 @@ little-endian bytes. No public key and no user data are bound in.
 
 An enclave started in debug mode reports PCRs of all zeros.
 
-## Code map
-
-Paths are relative to `enclave/`.
-
-| Path | Responsibility |
-|---|---|
-| `cmd/main.go` | Entry point: load configuration, build the Privy client, serve. |
-| `config.go` | Configuration file and secrets loading. |
-| `router/` | Routes and handlers. Handlers check the header and body shape, then call the Privy client. |
-| `privy-signer/privy_client.go` | The Privy client: HTTP client, cache, shared error handling. |
-| `privy-signer/privy_user_manager.go` | Reading a user, provisioning first wallets, cache writes. |
-| `privy-signer/privy_wallet_manager.go` | Purpose wallets, wallet lookups, the signer check. |
-| `privy-signer/privy_signing_manager.go` | Resolving an address to a wallet, and the RPC call. |
-| `privy-signer/privy_eth_signing.go`, `privy_sol_signing.go` | Entry points for each signing route. |
-| `privy-signer/privy_auth_manager.go` | Ties JWT and HMAC checks to request types. |
-| `privy-signer/privy_api_paths.go` | Privy path templates. |
-| `privy-signer/auth/` | JWT verification and HMAC. |
-| `privy-signer/authorization_signature/` | Privy authorization signatures. |
-| `privy-signer/data/` | Request and response types, validation, HMAC preimages, the user and wallet model. |
-| `attestation/` | NSM attestation. |
-| `../common/network/` | HTTP and HTTPS clients that dial vsock in place of TCP. |
-| `../common/aws/` | Instance-metadata credentials and the Secrets Manager client. |
-| `../common/vsock/` | A vendored copy of `mdlayher/vsock`. |
-
-`data/batch_signing.go`, `data/signing_type.go` and `data/big_int.go` define types that no route
-uses.
-
 ## Concurrency
 
-- Each request runs in its own goroutine.
-- Concurrent first reads of one user collapse into a single fetch (a `singleflight` group keyed
-  by Privy id).
-- Concurrent creates of one user's first wallet on one chain collapse into a single create,
-  keyed by user and chain. A create on one chain does not queue behind a create on the other.
-- Concurrent creates of one purpose wallet collapse the same way, keyed by external id.
-- A cached record is handed out as a copy. A merge into it copies the linked-accounts slice
-  first, so readers never see a record change underneath them.
-- A merge starts from the record in the cache at that moment, under a lock. Two wallets created
-  at the same time for one user therefore both land in the record.
-- `GET /user` for a user owed both wallets starts the Solana create on the background path,
-  runs the Ethereum create itself, and then joins the Solana create. The two calls to Privy are
-  open at the same time.
-- Background provisioning runs in its own goroutine, at most one per user and chain at a time,
-  however many requests arrive for that user meanwhile. A panic in it is recovered and logged,
-  so it cannot end the process.
+- Each request runs in its own goroutine, and every request is synchronous: it answers when its
+  work is done, and leaves nothing running behind it.
+- All shared state is inside the user service: the cache and the per-user locks. The signing
+  service and the Privy service hold none.
+- Requests for one user take turns whenever one of them has to read the user from Privy or
+  create a wallet. See [One request per user at a time](#one-request-per-user-at-a-time).
+- The only goroutines the enclave starts itself are the wallet creates inside one `GetUser` or
+  `CreateWallet` call, and the call waits for all of them. A panic in one is recovered, logged
+  and treated as a failed create.
+- A cached record never changes underneath a caller that holds it.
 
-All of this is per process. Two enclaves share neither cache nor in-flight state. Across
-instances, a purpose wallet is kept single by Privy: its external id is unique per app, and the
-create carries a deterministic idempotency key. First-wallet creation carries no such key.
-Across instances it relies on Privy creating nothing for a chain the user already holds.
+All of this is per process. Two enclaves share neither cache nor locks. What holds
+across enclaves is what Privy enforces:
+
+| Wallet | Kept single across enclaves by |
+|---|---|
+| Purpose wallet | Privy: its tag is unique per app, and the create carries a deterministic idempotency key. |
+| First wallet | Privy creating nothing for a chain the user already holds a wallet on. The create carries no idempotency key. |
 
 ## Errors and logging
 
@@ -362,8 +616,42 @@ The enclave logs to standard output, which is the enclave console. In production
 console is not attached and the logs cannot be read. In debug mode, which is how dev and staging
 are deployed, they are written to a file on the host.
 
-The Solana and personal-sign routes do not log the payload. The JWT header and payload are
-logged on every user request, and a token that fails verification is logged whole.
+| What | Logged |
+|---|---|
+| A Solana transaction or a personal message | No |
+| The JWT header and payload | Yes, on every user request |
+| A token that fails verification | No. Only the reason is logged. |
+| The body of a Privy answer that is not a `200` | Yes |
+| Each step of creating a purpose wallet | Yes |
+| The loaded configuration at startup, secrets included | Yes. See [Limits of the current design](#limits-of-the-current-design). |
+
+## Code map
+
+Paths are relative to `enclave/`.
+
+| Path | Responsibility |
+|---|---|
+| `cmd/main.go` | Entry point: load configuration, build the three services, serve. |
+| `config.go` | Configuration file and secrets loading. |
+| `router/` | Routes and handlers. Handlers check the header and body shape, then call a service. |
+| `privy-signer/users/service.go` | The `users.Service` interface, reading a user, and checking a wallet a caller named. |
+| `privy-signer/users/first_wallets.go` | The list of first wallets, creating the ones a user is missing, and running work at the same time. |
+| `privy-signer/users/purpose_wallets.go` | The list of purpose wallets, and finding or creating the ones a user is missing. |
+| `privy-signer/users/cache.go` | The user cache, and merging Privy's answers into a record. |
+| `privy-signer/users/locks.go` | The lock each user has, which makes requests for one user take turns. |
+| `privy-signer/signing/service.go` | The `signing.Service` interface, and resolving the wallet a request names. |
+| `privy-signer/signing/eth.go`, `sol.go` | The signing routes for each chain. |
+| `privy-signer/privy/service.go` | The `privy.Service` interface and its implementation: every call to Privy, path templates, shared error handling. |
+| `privy-signer/auth/` | JWT verification and HMAC, and the `Verifier` that ties them to a request. |
+| `privy-signer/authorization_signature/` | Privy authorization signatures. |
+| `privy-signer/data/` | Request and response types, validation, HMAC preimages, the user and wallet model. |
+| `attestation/` | NSM attestation. |
+| `../common/network/` | HTTP and HTTPS clients that dial vsock in place of TCP. |
+| `../common/aws/` | Instance-metadata credentials and the Secrets Manager client. |
+| `../common/vsock/` | A vendored copy of `mdlayher/vsock`. |
+
+`data/batch_signing.go`, `data/signing_type.go` and `data/big_int.go` define types that no route
+uses.
 
 ## Build and deploy
 
@@ -401,6 +689,13 @@ The steps to deploy are under [Deploying](../../README.md#deploying) in the repo
 
 Run `go test ./...` from `enclave/`. Privy is replaced by local HTTP test servers, so no test
 reaches Privy.
+
+| Package | How it is tested |
+|---|---|
+| `privy-signer/privy` | The Privy service against a stand-in server: paths, headers, bodies and error mapping. |
+| `privy-signer/users` | The user service on top of the real Privy service, against a stand-in Privy. A few tests replace the Privy service with a fake through `privy.Service`. |
+| `privy-signer/signing` | The signing service with a fake `users.Service` behind it, plus two tests that run all three real services together. |
+| `router` | That the routes are registered and that a bad request is refused before any service is reached. |
 
 The `TestLoadTEEConfig*` tests in the root package need AWS and fail on a development machine.
 
