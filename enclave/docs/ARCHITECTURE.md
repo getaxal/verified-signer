@@ -112,8 +112,8 @@ How they are connected:
 
 | From | To | Through | For |
 |---|---|---|---|
-| Router | User service | `users.Service` | `GetUser` for `GET /user`, `CreateWallet` for `POST /user/wallet` |
-| Router | Signing service | `signing.Service` | The five signing routes |
+| Router | User service | `users.Service` | `GetUser`, for `GET /user` |
+| Router | Signing service | `signing.Service` | The four signing routes |
 | Signing service | User service | `users.Service` | `DelegatedWallet`: the wallet a request names, checked against the user |
 | User service | Privy service | `privy.Service` | Reading users, creating and looking up wallets |
 | Signing service | Privy service | `privy.Service` | The signing calls |
@@ -126,7 +126,6 @@ Declared in [users/service.go](../privy-signer/users/service.go).
 | Method | What it does | Which wallets it creates |
 |---|---|---|
 | `GetUser(privyID)` | Returns the user with all four of their wallets. It fails if any could not be created. | All four: the first wallet and the `wealth_plan` wallet on each chain |
-| `CreateWallet(privyID, purpose)` | Provisions an additional Ethereum wallet for a purpose. Asking again returns the same wallet. | The Ethereum first wallet, and the wallet asked for |
 | `DelegatedWallet(privyID, chain, address)` | Returns the user's wallet at an address on a chain, if Axal may sign with it. Anything else is an error. | None. It only looks. |
 
 Every method answers when its work is done. Nothing is left running in the background. See
@@ -142,7 +141,6 @@ signing route.
 |---|---|---|---|
 | `UserEthSecp256k1Sign` | User JWT | Ethereum | `Secp256k1Sign` |
 | `AxalEthSecp256k1Sign` | Axal HMAC | Ethereum | `Secp256k1Sign` |
-| `AxalEthPersonalSign` | Axal HMAC | Ethereum | `PersonalSign` |
 | `UserSolSignTransaction` | User JWT | Solana | `SolSignTransaction` |
 | `AxalSolSignTransaction` | Axal HMAC | Solana | `SolSignTransaction` |
 
@@ -159,7 +157,6 @@ Privy.
 | `WalletByExternalID` | `GET /v1/wallets/ext_wal_<external_id>` | User service |
 | `UserWalletsAt` | `GET /v1/wallets?user_id=…&address=…` | User service |
 | `Secp256k1Sign` | `POST /v1/wallets/{wallet_id}/rpc` | Signing service |
-| `PersonalSign` | `POST /v1/wallets/{wallet_id}/rpc` | Signing service |
 | `SolSignTransaction` | `POST /v1/wallets/{wallet_id}/rpc` | Signing service |
 
 Each call is described in [PRIVY_ENDPOINTS.md](PRIVY_ENDPOINTS.md), with links to Privy's
@@ -175,11 +172,9 @@ All routes are registered in [router/router.go](../router/router.go) under `/api
 | `GET /attest/bytes/:nonce` | None | Attestation | The raw attestation document, hex encoded. |
 | `GET /attest/doc/:nonce` | None | Attestation | The attestation document, verified and parsed by the enclave. |
 | `GET /user` | JWT | `users.Service.GetUser` | Returns the user. Provisions all four of their wallets. |
-| `POST /user/wallet` | JWT | `users.Service.CreateWallet` | Provisions an additional Ethereum wallet for a named purpose. |
 | `POST /user/signer/eth/secp256k1Sign` | JWT | `signing.Service.UserEthSecp256k1Sign` | Signs a hash. |
 | `POST /user/signer/solana/signTransaction` | JWT | `signing.Service.UserSolSignTransaction` | Signs a Solana transaction. |
 | `POST /axal/signer/eth/secp256k1Sign` | HMAC | `signing.Service.AxalEthSecp256k1Sign` | Signs a hash. |
-| `POST /axal/signer/eth/personalSign` | HMAC | `signing.Service.AxalEthPersonalSign` | Signs an EIP-191 personal message. |
 | `POST /axal/signer/solana/signTransaction` | HMAC | `signing.Service.AxalSolSignTransaction` | Signs a Solana transaction. |
 
 A handler checks that the `auth` header is present and that the body has the right shape, then
@@ -231,13 +226,10 @@ Every wallet is created with the same signer, Axal's key quorum.
 The cases where some wallets already exist, where a create fails, and where two requests
 arrive at once each have a diagram in [FLOWS.md](FLOWS.md#wallet-edge-cases).
 
-`POST /user/wallet` is shorter: the router verifies the JWT and validates the body, and
-`CreateWallet` finds or creates the Ethereum wallet for that purpose.
-
 ## Authentication
 
 Both checks are made by `auth.Verifier` in [auth/verifier.go](../privy-signer/auth/verifier.go).
-The router uses it for the two user routes. The signing service uses it for the signing routes.
+The router uses it for `GET /user`. The signing service uses it for the signing routes.
 
 ### User routes: Privy JWT
 
@@ -262,7 +254,6 @@ empty signature never verifies.
 | Route | Preimage |
 |---|---|
 | eth `secp256k1Sign` | `hash:privyId:lower(walletAddress)` |
-| eth `personalSign` | `method:purpose:encoding:lower(walletAddress):hex(sha256(message)):privyId` |
 | Solana `signTransaction` | `transaction:privyId:walletAddress`, with the address as sent |
 
 Each preimage covers what is signed, the user and the wallet, so none of the three can be
@@ -339,7 +330,6 @@ again.
 | Call | First wallets | Purpose wallets |
 |---|---|---|
 | `GET /user` | Both chains | `wealth_plan` on both chains |
-| `POST /user/wallet` | Ethereum only | The Ethereum wallet for the purpose asked for |
 | Signing routes | None | None |
 
 A signing route does not create a wallet because a caller cannot sign without the wallet's
@@ -376,7 +366,7 @@ guards keep a repeated or concurrent request from creating one:
 
 | Guard | Holds across enclaves |
 |---|---|
-| Requests for one user take turns in this enclave, so a second request for the same purpose finds the wallet the first one made. | No |
+| Requests for one user take turns in this enclave, so a second request finds the wallets the first one made. | No |
 | The create is skipped when the user's record already carries that tag. | No |
 | Privy is asked for the wallet by its tag before anything is created. | Yes |
 | The create carries an idempotency key derived from the tag, and Privy keeps external ids unique per app. | Yes |
@@ -389,10 +379,6 @@ after it was made. So when a wallet that was found or made is not on the record 
 record is read from Privy once more, to take the wallet's HD index from it. What only the
 enclave knows is kept across that read: the tags, and any wallet Privy's record has not caught
 up with. A wallet that is still not listed is returned with `wallet_index: -1`.
-
-`POST /user/wallet` is the older way to get a purpose wallet, and still works. It creates
-Ethereum wallets only. Asking it for `wealth_plan` returns the same wallet `GET /user` reports.
-The request and response are in [API.md](API.md#repeat-calls-are-safe).
 
 Two creates open at Privy at once for one user is assumed to be safe and has not yet been run
 against Privy. See [PRIVY_ENDPOINTS.md](PRIVY_ENDPOINTS.md).
@@ -495,7 +481,7 @@ Key parsing and hashing run in locked memory buffers that are destroyed after ea
 The key string itself stays in the process's configuration for its lifetime.
 
 The body sent to Privy is the caller's `method` and `params`, with the enclave's own fields
-(`privy_id`, `wallet_address`, `purpose`) removed. A Solana answer that carries no signed
+(`privy_id`, `wallet_address`) removed. A Solana answer that carries no signed
 transaction is refused with a `500` and is not passed on.
 
 ## What the enclave checks before it signs
@@ -509,9 +495,8 @@ Before a signature is requested from Privy, the enclave establishes three things
 | **That Axal may sign with it.** Axal's key quorum must be among the wallet's signers, on the chain the route is for. | User service |
 
 It does not look at what is being signed. A hash is opaque. A Solana transaction is checked for
-base64 and size, and is not parsed. A personal message is checked for encoding and size. Whether
-a given transaction is one the user would want is decided by whoever holds the credential: the
-user for a JWT, the Axal backend for the HMAC key.
+base64 and size, and is not parsed. Whether a given transaction is one the user would want is
+decided by whoever holds the credential: the user for a JWT, the Axal backend for the HMAC key.
 
 Earlier diagrams of this system show a transaction verifier inside the enclave that checks each
 request against user-defined rules before it reaches the signer. That package,
@@ -594,9 +579,9 @@ An enclave started in debug mode reports PCRs of all zeros.
   service and the Privy service hold none.
 - Requests for one user take turns whenever one of them has to read the user from Privy or
   create a wallet. See [One request per user at a time](#one-request-per-user-at-a-time).
-- The only goroutines the enclave starts itself are the wallet creates inside one `GetUser` or
-  `CreateWallet` call, and the call waits for all of them. A panic in one is recovered, logged
-  and treated as a failed create.
+- The only goroutines the enclave starts itself are the wallet creates inside one `GetUser`
+  call, and the call waits for all of them. A panic in one is recovered, logged and treated as
+  a failed create.
 - A cached record never changes underneath a caller that holds it.
 
 All of this is per process. Two enclaves share neither cache nor locks. What holds
@@ -618,7 +603,7 @@ are deployed, they are written to a file on the host.
 
 | What | Logged |
 |---|---|
-| A Solana transaction or a personal message | No |
+| A Solana transaction | No |
 | The JWT header and payload | Yes, on every user request |
 | A token that fails verification | No. Only the reason is logged. |
 | The body of a Privy answer that is not a `200` | Yes |

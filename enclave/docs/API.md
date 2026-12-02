@@ -2,18 +2,17 @@
 
 Wire contract for the enclave's HTTP API, as served through the host's VSOCK proxy.
 
-This document covers the routes that changed for multi-wallet support, the wallet
-provisioning route, and the Solana signing routes. For what the enclave *is*, see
+This document covers the routes that changed for multi-wallet support and the Solana
+signing routes. For what the enclave *is*, see
 [ARCHITECTURE.md](ARCHITECTURE.md); for caching behaviour, see the Caching section of the
 [README](../README.md).
 
 - [Conventions](#conventions)
 - [Wallet selection](#wallet-selection)
 - [GET /api/v1/user](#get-apiv1user)
-- [POST /api/v1/user/wallet](#post-apiv1userwallet)
+- [Wealth plan wallets](#wealth-plan-wallets)
 - [POST /api/v1/user/signer/eth/secp256k1Sign](#post-apiv1usersignerethsecp256k1sign)
 - [POST /api/v1/axal/signer/eth/secp256k1Sign](#post-apiv1axalsignerethsecp256k1sign)
-- [POST /api/v1/axal/signer/eth/personalSign](#post-apiv1axalsignerethpersonalsign)
 - [Solana wallets](#solana-wallets)
 - [POST /api/v1/user/signer/solana/signTransaction](#post-apiv1usersignersolanasigntransaction)
 - [POST /api/v1/axal/signer/solana/signTransaction](#post-apiv1axalsignersolanasigntransaction)
@@ -162,36 +161,23 @@ between both kinds, so filter on `chain_type` before treating an entry as a wall
 
 ---
 
-## POST /api/v1/user/wallet
+## Wealth plan wallets
 
-Provisions an additional delegated EVM wallet for the authenticated user and returns it.
+A wealth plan wallet is an additional delegated wallet, one on each chain, so that a pot of
+money can be tracked apart from the user's own wallet. `GET /api/v1/user` creates both. There
+is no separate route for them.
 
-`GET /api/v1/user` now provisions the `wealth_plan` wallets itself, on both chains. This route
-is kept for callers that still use it: asking it for `wealth_plan` returns the same eth wallet
-`GET /api/v1/user` reports. It creates eth wallets only.
+A wealth plan wallet is named by its **tag, not its HD index**. Privy's server API treats
+`wallet_index` as read-only on the wallet it returns — only its client SDK can pin an index —
+so an index would name something the enclave cannot honour. The tag is the wallet's Privy
+external id, which is stable and is what identifies the wallet on every later call:
 
-**Auth:** user Privy JWT.
+| Chain | `external_id` |
+|---|---|
+| `ethereum` | `<privy DID subject>-wealth_plan` |
+| `solana` | `<privy DID subject>-wealth_plan-solana` |
 
-### Request
-
-```jsonc
-{ "purpose": "wealth_plan" }
-```
-
-| Field | Type | Notes |
-|---|---|---|
-| `purpose` | string | Required. `^[a-z][a-z0-9_-]{0,31}$` — lowercase, no dots. |
-
-Wallets are named by **purpose, not HD index**. Privy's server API treats `wallet_index`
-as read-only on the wallet it returns — only its client SDK can pin an index — so an index
-parameter would name something the enclave cannot honour. The purpose maps to a stable
-Privy external id of `<privy DID subject>-<purpose>`, which is what identifies the wallet
-on every later call. The charset is narrower than it looks because that external id is
-restricted to `[a-zA-Z0-9_-]` and capped at 64 characters.
-
-### Response `200`
-
-The created wallet, in the same shape as a `linked_accounts` entry:
+In `linked_accounts` a wealth plan wallet looks like this:
 
 ```jsonc
 {
@@ -209,15 +195,15 @@ The created wallet, in the same shape as a `linked_accounts` entry:
 created without the enclave's signer attached would serve user-initiated signing and fail
 every Axal-initiated one.
 
-### Repeat calls are safe
+### Never created twice
 
-**Asking twice for the same purpose returns the same wallet.** A duplicate wallet is not a
+**Calling `GET /api/v1/user` again returns the same wallets.** A duplicate wallet is not a
 failed request that can be retried away; it is a second address that may already have
 received money. Four guards stack, so none has to be perfect alone:
 
 | Guard | Covers | Scope |
 |---|---|---|
-| One request per user at a time | A second request for the same purpose waits, then finds the wallet the first one made | This enclave |
+| One request per user at a time | A second request for the same user waits, then finds the wallets the first one made | This enclave |
 | Read-before-create | The user already holds a wallet with that external id | This enclave |
 | `GET /v1/wallets/ext_wal_<external_id>` | A wallet exists under the external id, whatever the user record shows | Across instances |
 | `privy-idempotency-key` + unique `external_id` | Retries this process never sees | Across instances |
@@ -233,7 +219,8 @@ idempotency key.
 ### Upstream endpoint
 
 The wallet is created on Privy's wallet API, `POST /v1/wallets`, with `owner` set to the
-user and the enclave's key quorum attached as an `additional_signer`:
+user and the enclave's key quorum attached as an `additional_signer`. On Solana the body is
+the same with `chain_type: "solana"` and the Solana tag:
 
 ```jsonc
 {
@@ -269,9 +256,10 @@ It is never `0`, which would name the user's primary wallet. Identify a wallet b
 
 `external_id` is **not** echoed inside `linked_accounts`, so the response carries it over from
 the wallet object.
+
 ### Signing with one
 
-`POST /api/v1/user/sign/*` names a wallet by address. Because a purpose wallet is absent from
+A signing route names a wallet by address. Because a purpose wallet is absent from
 the user record, an address that is not found there is resolved with
 `GET /v1/wallets?user_id=<privy id>&address=<address>`, and the resolved wallet is cached on the
 user so the next signature for it is a cache hit. Wallet 0 still resolves from the record with
@@ -288,7 +276,7 @@ Three assertions guard every wallet that is returned or signed with:
 | Assertion | Without it |
 |---|---|
 | Privy lists the wallet under this `user_id` | An authenticated user could name any address in the app and be signed for |
-| Axal's quorum is among its `additional_signers`, on `ethereum` | The wallet serves user-initiated signing and fails every Axal-initiated one, silently |
+| Axal's quorum is among its `additional_signers`, on the route's chain | The wallet serves user-initiated signing and fails every Axal-initiated one, silently |
 | If it carries an `external_id`, that id is one this enclave assigned to **this** user | Another user's purpose wallet would be accepted if the ownership filter ever widened |
 
 The third is deliberately conditional. Wallet 0 carries no `external_id`, so requiring one would
@@ -296,14 +284,14 @@ refuse the user's own wallet whenever it had to be resolved this way. Provisioni
 stronger form — the id must be present and must be this user's — because it derives that id
 from the authenticated user before asking Privy for anything.
 
-The wallet is also written into the user cache before this call returns, so a caller that
-provisions a wallet and immediately signs with it will find it.
+The wallets are also written into the user cache before `GET /api/v1/user` returns, so a
+caller that reads a user and immediately signs with one of them will find it.
 
 ### Ordering
 
-Privy requires a wallet at HD index 0 to exist before creating one at a higher index. This
-route reads the user first, which creates wallet 0 if it is missing, so there is no
-ordering requirement on the caller.
+Privy requires a wallet at HD index 0 to exist before creating one at a higher index.
+`GET /api/v1/user` creates the user's own wallet on each chain before the wealth plan
+wallets, so there is no ordering requirement on the caller.
 
 ---
 
@@ -377,48 +365,6 @@ No user session exists for these, so the caller names the user.
 
 ---
 
-## POST /api/v1/axal/signer/eth/personalSign
-
-Signs an EIP-191 personal message with a wallet the named user holds.
-
-**Auth:** HMAC over the [personal-sign preimage](#hmac-reference).
-
-### Request
-
-```jsonc
-{
-  "privy_id": "did:privy:cm00000000000000000001",
-  "method": "personal_sign",
-  "params": { "message": "…", "encoding": "utf-8" },
-  "wallet_address": "0xbbbb000000000000000000000000000000000002",
-  "purpose": "account_link"
-}
-```
-
-| Field | Type | Notes |
-|---|---|---|
-| `privy_id` | string | Required. |
-| `method` | string | Required. Must be `"personal_sign"`. |
-| `params.message` | string | Required. Up to 16 KiB decoded. |
-| `params.encoding` | string | Required. `"utf-8"` or `"hex"`. |
-| `wallet_address` | string | Required. Was already required on this route. |
-| `purpose` | string | Required. `^[a-z][a-z0-9_.-]{0,63}$`. |
-
-The request contract is unchanged, but the route now resolves `wallet_address` against
-**all** of the user's delegated wallets. It previously accepted only the first one, so it
-would have rejected every wallet beyond wallet 0.
-
-Callers remain responsible for any use-case-specific message or challenge validation before
-requesting a signature. Raw messages and signatures are not logged.
-
-### Response `200`
-
-```jsonc
-{ "method": "personal_sign", "data": { "signature": "0x...", "encoding": "hex" } }
-```
-
----
-
 ## Solana wallets
 
 Each user has two delegated Solana wallets, both with the enclave's key quorum attached as an
@@ -442,7 +388,6 @@ additional signer:
 | Route | A missing eth wallet is | A missing Solana wallet is |
 |---|---|---|
 | `GET /api/v1/user` | Created before the response | Created before the response |
-| `POST /api/v1/user/wallet` | Created before the response | Left alone |
 | eth signing routes | Not created. The request is refused with `400`. | Left alone |
 | Solana signing routes | Left alone | Not created. The request is refused with `400`. |
 
@@ -582,15 +527,6 @@ hash + ":" + privyId + ":" + walletAddress
 > flight could redirect a signature to another of the user's wallets. There is one accepted
 > form — a request computed over the old 2-part preimage does not validate.
 
-### `personalSign`
-
-```
-method + ":" + purpose + ":" + encoding + ":" + lower(walletAddress) + ":" + hex(sha256(message)) + ":" + privyId
-```
-
-The message is hashed rather than included, so no raw message reaches an HTTP header or a
-log line.
-
 ### Solana `signTransaction`
 
 ```
@@ -634,9 +570,6 @@ test, so it changes only if the preimage does.
 | `401` | `Missing HMAC signature` | No `auth` header on an `/axal` route. |
 | `401` | `Unauthorized User - Invalid HMAC` | HMAC did not verify against the expected preimage. |
 | `400` | `tx data is invalid` | Malformed body, wrong `method`, missing `hash`, or missing/malformed `wallet_address` on a `secp256k1Sign` route. On a Solana `signTransaction` route: wrong `method` or `encoding`, a `transaction` that is not base64, is empty or is over the size bound, or a missing/malformed `wallet_address`. |
-| `400` | `signing data is invalid` | The same, for `personalSign` — including an unsupported encoding or an empty or oversized message. |
-| `400` | `wallet request is invalid` | Malformed body or invalid `purpose` on the wallet route. |
-| `400` | `purpose is invalid` | The purpose cannot form a valid Privy external id. |
 | `400` | `requested wallet is not a delegated eth wallet for this user` | The address is unknown, undelegated, on another chain, or belongs to a different user. |
 | `400` | `requested wallet is not a delegated solana wallet for this user` | The same, on a Solana route — including an address that differs from the user's wallet only in case, and a user whose Solana wallet has not been delegated. |
 | `500` | `Internal Server Error` | Privy call failed, a created wallet came back undelegated, or Privy answered a Solana signing request without a signed transaction. |

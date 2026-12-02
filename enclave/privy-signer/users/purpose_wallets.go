@@ -2,7 +2,6 @@ package users
 
 import (
 	"fmt"
-	"net/http"
 	"strings"
 
 	"github.com/getaxal/verified-signer/enclave/privy-signer/data"
@@ -42,78 +41,6 @@ func owesAnyPurposeWallet(privyID string, user *data.PrivyUser) bool {
 	return false
 }
 
-// CreateWallet provisions an additional delegated eth wallet for a user, named by what it is
-// for, and returns it.
-//
-// Asking twice for the same purpose returns the same wallet rather than minting a second
-// one. That matters more than it looks: a duplicate wallet is not a failed request that
-// can be retried away, it is a second address that may already have received money, with
-// no way to tell which one the user's funds went to. Four guards stack up, so no single
-// one has to be perfect:
-//
-//  1. requests for one user take turns in this enclave, so a second request for the same
-//     purpose finds the wallet the first one made;
-//  2. the create is skipped entirely when the user already holds the wallet;
-//  3. the wallet is looked up by external id directly, which answers whether one exists
-//     regardless of what the user's linked accounts show;
-//  4. Privy is sent a deterministic idempotency key, and the external id is unique per app,
-//     so a duplicate create collides server side rather than quietly producing a second
-//     funded address.
-//
-// Guards 3 and 4 are the ones that hold across instances, and guard 3 is the only one that
-// does not depend on Privy echoing our external id back inside linked_accounts.
-func (s *service) CreateWallet(privyID string, purpose string) (*data.LinkedAccount, *data.HttpError) {
-	wallet := purposeWallet{chainType: data.ChainTypeEthereum, purpose: purpose}
-
-	externalID, err := wallet.externalID(privyID)
-	if err != nil {
-		log.Errorf("Create wallet API error: purpose %q is not usable for user %s: %v", purpose, privyID, err)
-		return nil, &data.HttpError{
-			Code:    http.StatusBadRequest,
-			Message: data.Message{Message: "purpose is invalid"},
-		}
-	}
-
-	// Provisioning is rare and each call moves money-bearing state, so it is logged step by
-	// step. The cost of a few lines per call is nothing next to reconstructing, after the
-	// fact, which of Privy's answers the enclave acted on.
-	log.Infof("Wallet provisioning: user %s, purpose %q, external id %s", privyID, purpose, externalID)
-
-	// One request for a user at a time. A second one for the same purpose waits here, and then
-	// finds the wallet the first one made.
-	unlock := s.locks.lock(privyID)
-	defer unlock()
-
-	user, httpErr := s.readLocked(privyID)
-
-	// The user's eth wallet at HD index 0 has to exist first. It is the wallet the rest of the
-	// product assumes, and Privy will not create another before it.
-	if httpErr == nil {
-		user, httpErr = s.ensureFirstWalletsLocked(privyID, user, []firstWallet{ethereumWallet})
-	}
-
-	if httpErr == nil {
-		user, httpErr = s.ensurePurposeWalletsLocked(privyID, user, []purposeWallet{wallet})
-	}
-
-	if httpErr != nil {
-		log.Errorf("Wallet provisioning failed: user %s, purpose %q, external id %s, responding %d %s",
-			privyID, purpose, externalID, httpErr.Code, httpErr.Message.Message)
-		return nil, httpErr
-	}
-
-	provisioned := user.GetDelegatedWalletByExternalID(wallet.chainType, externalID)
-	if provisioned == nil {
-		log.Errorf("Wallet provisioning failed: the wallet under external id %s is not on user %s's record after it was provisioned", externalID, privyID)
-		return nil, data.InternalServerError()
-	}
-
-	log.Infof("Wallet provisioning succeeded: user %s, purpose %q, wallet %s at index %d",
-		privyID, purpose, provisioned.WalletID, provisioned.WalletIndex)
-
-	return provisioned, nil
-}
-
 // Makes sure a user holds each of a set of purpose wallets, and returns their record with the
 // wallets on it. The caller holds the user's lock.
 //
@@ -122,6 +49,23 @@ func (s *service) CreateWallet(privyID string, purpose string) (*data.LinkedAcco
 //
 // If any wallet could not be provisioned the call fails. The ones that were are kept, so the
 // next call asks only for what is still missing.
+//
+// A purpose wallet must never be made twice. A duplicate is not a failed request that can be
+// retried away: it is a second address that may already have received money, with no way to
+// tell which one the user's funds went to. Four guards stack up, so no single one has to be
+// perfect:
+//
+//  1. requests for one user take turns in this enclave, so a second request finds the wallet
+//     the first one made;
+//  2. the create is skipped entirely when the user's record already shows the wallet;
+//  3. the wallet is looked up by external id directly, which answers whether one exists
+//     regardless of what the user's linked accounts show;
+//  4. Privy is sent a deterministic idempotency key, and the external id is unique per app,
+//     so a duplicate create collides server side rather than quietly producing a second
+//     funded address.
+//
+// Guards 3 and 4 are the ones that hold across instances, and guard 3 is the only one that
+// does not depend on Privy echoing our external id back inside linked_accounts.
 func (s *service) ensurePurposeWalletsLocked(privyID string, user *data.PrivyUser, wallets []purposeWallet) (*data.PrivyUser, *data.HttpError) {
 	type missingWallet struct {
 		purposeWallet
@@ -258,14 +202,14 @@ func (s *service) accountForPurposeWallet(privyID string, record *data.PrivyUser
 	// wallet carrying it is theirs. Asserted rather than assumed, in case the id we looked up
 	// and the id on the wallet ever diverge.
 	if !data.ExternalIDBelongsToUser(wallet.ExternalID, privyID) {
-		log.Errorf("Create wallet API error: wallet under external id %s does not belong to user %s: %s",
+		log.Errorf("Wallet provisioning: wallet under external id %s does not belong to user %s: %s",
 			externalID, privyID, wallet.Summary())
 		return nil, data.InternalServerError()
 	}
 
 	account := s.signableAccount(privyID, wallet, chainType)
 	if account == nil {
-		log.Errorf("Create wallet API error: the wallet under external id %s is not usable for user %s", externalID, privyID)
+		log.Errorf("Wallet provisioning: the wallet under external id %s is not usable for user %s", externalID, privyID)
 		return nil, data.InternalServerError()
 	}
 

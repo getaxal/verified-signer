@@ -19,7 +19,6 @@ import (
 type Service interface {
 	UserEthSecp256k1Sign(req *data.UserEthSecp256k1SignRequest, token string) (*data.EthSecp256k1SignResponse, *data.HttpError)
 	AxalEthSecp256k1Sign(req *data.AxalEthSecp256k1SignRequest, signature string) (*data.EthSecp256k1SignResponse, *data.HttpError)
-	AxalEthPersonalSign(req *data.AxalEthPersonalSignRequest, signature string) (*data.PersonalSignResponse, *data.HttpError)
 	UserSolSignTransaction(req *data.UserSolSignTransactionRequest, token string) (*data.SolSignTransactionResponse, *data.HttpError)
 	AxalSolSignTransaction(req *data.AxalSolSignTransactionRequest, signature string) (*data.SolSignTransactionResponse, *data.HttpError)
 }

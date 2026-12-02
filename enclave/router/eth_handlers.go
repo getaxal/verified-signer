@@ -55,37 +55,6 @@ func (api *API) UserEthSecp256k1SignTxHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, resp)
 }
 
-// AxalEthPersonalSignHandler signs a validated personal message with a user's
-// delegated EVM wallet. Authentication is backend-to-enclave HMAC; no user JWT
-// or client signing capability is accepted on this route.
-func (api *API) AxalEthPersonalSignHandler(c *gin.Context) {
-	hmacSignature := c.GetHeader("auth")
-	if hmacSignature == "" {
-		c.JSON(http.StatusUnauthorized, data.Message{Message: "Missing HMAC signature"})
-		return
-	}
-
-	var signRequest data.AxalEthPersonalSignRequest
-	if err := c.ShouldBindJSON(&signRequest); err != nil {
-		log.Errorf("Axal personal sign API error: invalid request data")
-		c.JSON(http.StatusBadRequest, data.Message{Message: "signing data is invalid"})
-		return
-	}
-	if err := signRequest.Validate(); err != nil {
-		log.Errorf("Axal personal sign API validation failed: %v", err)
-		c.JSON(http.StatusBadRequest, data.Message{Message: "signing data is invalid"})
-		return
-	}
-
-	resp, httpErr := api.Signing.AxalEthPersonalSign(&signRequest, hmacSignature)
-	if httpErr != nil {
-		log.Errorf("Axal personal sign API error: %v", httpErr.Message.Message)
-		c.JSON(httpErr.Code, httpErr.Message)
-		return
-	}
-	c.JSON(http.StatusOK, resp)
-}
-
 // Axal handler - HMAC auth only
 func (api *API) AxalEthSecp256k1SignTxHandler(c *gin.Context) {
 

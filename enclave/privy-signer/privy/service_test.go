@@ -240,10 +240,6 @@ func TestService_SigningMethodsSendPrivysBodyWithTheAuthorizationSignature(t *te
 	hash := data.NewUserEthSecp256k1SignRequest("0xabc", "0xaaaa000000000000000000000000000000000001").GetPrivySignData()
 	transaction := data.NewUserSolSignTransactionRequest("dHg=", "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM").GetPrivySignData()
 
-	message := data.PrivyPersonalSignData{Method: "personal_sign"}
-	message.Params.Message = "hello"
-	message.Params.Encoding = "utf-8"
-
 	methods := map[string]struct {
 		answer   string
 		sign     func(Service) (string, *data.HttpError)
@@ -259,17 +255,6 @@ func TestService_SigningMethodsSendPrivysBodyWithTheAuthorizationSignature(t *te
 				return signed.Data.Signature, nil
 			},
 			wantBody: `{"method":"secp256k1_sign","params":{"hash":"0xabc"}}`,
-		},
-		"personal_sign": {
-			answer: `{"method":"personal_sign","data":{"signature":"0x01","encoding":"hex"}}`,
-			sign: func(s Service) (string, *data.HttpError) {
-				signed, httpErr := s.PersonalSign("w1", message)
-				if httpErr != nil {
-					return "", httpErr
-				}
-				return signed.Data.Signature, nil
-			},
-			wantBody: `{"method":"personal_sign","params":{"message":"hello","encoding":"utf-8"}}`,
 		},
 		"signTransaction": {
 			answer: `{"method":"signTransaction","data":{"signed_transaction":"0x01","encoding":"base64"}}`,

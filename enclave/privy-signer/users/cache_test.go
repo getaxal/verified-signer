@@ -17,14 +17,14 @@ func ethWalletCount(user data.PrivyUser) int {
 	return n
 }
 
-// The cache must already agree with Privy by the time the create call returns, so a caller
-// that provisions a wallet and immediately signs with it finds the wallet there.
-func TestCreateWallet_CacheIsConsistentBeforeReturning(t *testing.T) {
+// The cache must already agree with Privy by the time the user read returns, so a caller
+// that reads a user and immediately signs with a wallet it was given finds the wallet there.
+func TestGetUser_CacheIsConsistentBeforeReturning(t *testing.T) {
 	cli, _ := newWalletProvisioningClient(t, 0)
 
-	wallet, httpErr := cli.CreateWallet(walletTestPrivyID, wealthPurpose)
+	wallet, httpErr := ethWealthPlanWallet(t, cli)
 	if httpErr != nil {
-		t.Fatalf("CreateWallet() error = %+v", httpErr)
+		t.Fatalf("GetUser() error = %+v", httpErr)
 	}
 
 	item := cli.cache.items.Get(walletTestPrivyID)
@@ -44,14 +44,14 @@ func TestCreateWallet_CacheIsConsistentBeforeReturning(t *testing.T) {
 	}
 }
 
-// Following the create with a signature must not need another round trip: the record was
+// Following the user read with a signature must not need another round trip: the record was
 // written back rather than evicted, so there is nothing to refetch.
-func TestCreateWallet_NewWalletResolvesWithoutARefetch(t *testing.T) {
+func TestGetUser_NewWealthPlanWalletResolvesWithoutARefetch(t *testing.T) {
 	cli, state := newWalletProvisioningClient(t, 0)
 
-	wallet, httpErr := cli.CreateWallet(walletTestPrivyID, wealthPurpose)
+	wallet, httpErr := ethWealthPlanWallet(t, cli)
 	if httpErr != nil {
-		t.Fatalf("CreateWallet() error = %+v", httpErr)
+		t.Fatalf("GetUser() error = %+v", httpErr)
 	}
 	fetches := atomic.LoadInt64(&state.getCount)
 
@@ -63,34 +63,45 @@ func TestCreateWallet_NewWalletResolvesWithoutARefetch(t *testing.T) {
 		t.Errorf("resolved wallet %s, want %s", resolved.WalletID, wallet.WalletID)
 	}
 	if got := atomic.LoadInt64(&state.getCount); got != fetches {
-		t.Errorf("Privy GETs = %d, want %d (the create should have left the cache usable)", got, fetches)
+		t.Errorf("Privy GETs = %d, want %d (the user read should have left the cache usable)", got, fetches)
 	}
 }
 
-// Merging the create response must not reach through the shallow copy GetUser hands out
-// and mutate the cached record in place.
-func TestCreateWallet_DoesNotMutateTheCachedRecordInPlace(t *testing.T) {
-	cli, _ := newWalletProvisioningClient(t, 0)
+// Tagging a wallet on a user's record must not reach through a copy of the record that was
+// handed out earlier and change that copy in place. A record is handed out as a shallow copy,
+// so its accounts share their backing array with the cached entry.
+func TestGetUser_DoesNotMutateARecordAlreadyHandedOut(t *testing.T) {
+	// A user whose wealth plan wallets already exist at Privy. Privy's record lists them without
+	// their tags, so the user read finds each by its tag and writes the tag onto the account
+	// that is already on the record.
+	state := &resolveServer{
+		accounts: []data.LinkedAccount{walletZeroAccount(), walletOneAccount("")},
+		wallet:   walletOneObject(),
+	}
+	cli := newResolveClient(t, state)
 
-	user, httpErr := cli.GetUser(walletTestPrivyID)
-	if httpErr != nil {
+	// A signature reads the user without tagging anything, and holds the record it was given.
+	if _, httpErr := cli.DelegatedWallet(walletTestPrivyID, data.ChainTypeEthereum, walletZeroAddr); httpErr != nil {
+		t.Fatalf("DelegatedWallet() error = %+v", httpErr)
+	}
+
+	held := cli.cache.get(walletTestPrivyID)
+	if held == nil {
+		t.Fatal("the lookup left no record in the cache")
+	}
+
+	if _, httpErr := cli.GetUser(walletTestPrivyID); httpErr != nil {
 		t.Fatalf("GetUser() error = %+v", httpErr)
 	}
-	// A handle taken before the create, as a concurrent signature would hold.
-	before := *user
-	had := ethWalletCount(before)
 
-	// A purpose the user read did not already provision, so that this really adds a wallet.
-	if _, httpErr := cli.CreateWallet(walletTestPrivyID, "savings"); httpErr != nil {
-		t.Fatalf("CreateWallet() error = %+v", httpErr)
+	for _, acc := range held.LinkedAccounts {
+		if acc.ExternalID != "" {
+			t.Errorf("a record read before the user read now shows wallet %s tagged %q — the merge wrote through a shared backing array", acc.WalletID, acc.ExternalID)
+		}
 	}
 
-	if got := ethWalletCount(before); got != had {
-		t.Errorf("a user record read before the create now reports %d wallets, want %d — the merge wrote through a shared backing array", got, had)
-	}
-
-	if after := cli.cache.get(walletTestPrivyID); ethWalletCount(*after) != had+1 {
-		t.Errorf("the cached record has %d eth wallets after the create, want %d", ethWalletCount(*after), had+1)
+	if after := cli.cache.get(walletTestPrivyID); after.GetDelegatedWalletByExternalID(data.ChainTypeEthereum, resolveExternalID) == nil {
+		t.Error("the cached record does not show the eth wealth plan wallet under its tag after the user read")
 	}
 }
 

@@ -3,6 +3,8 @@ package router
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"sort"
 	"strings"
 	"testing"
 
@@ -56,6 +58,31 @@ func TestSolanaSigningRoutesAreRegistered(t *testing.T) {
 		if !registered["POST "+path] {
 			t.Errorf("POST %s is not registered", path)
 		}
+	}
+}
+
+// The whole route table. A route that is added or removed has to be added or removed here
+// too, so that neither happens by accident.
+func TestRouteTable(t *testing.T) {
+	want := []string{
+		"GET /api/v1/attest/bytes/:nonce",
+		"GET /api/v1/attest/doc/:nonce",
+		"GET /api/v1/health/ping",
+		"GET /api/v1/user",
+		"POST /api/v1/axal/signer/eth/secp256k1Sign",
+		"POST /api/v1/axal/signer/solana/signTransaction",
+		"POST /api/v1/user/signer/eth/secp256k1Sign",
+		"POST /api/v1/user/signer/solana/signTransaction",
+	}
+
+	var got []string
+	for _, route := range newTestRouter().Routes() {
+		got = append(got, route.Method+" "+route.Path)
+	}
+	sort.Strings(got)
+
+	if !slices.Equal(got, want) {
+		t.Errorf("routes = %q, want %q", got, want)
 	}
 }
 

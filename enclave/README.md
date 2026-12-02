@@ -46,28 +46,25 @@ Full request and response shapes, including the HMAC preimages and error table, 
 
 ### User Management
 - **GET** `/api/v1/user` - Retrieve the authenticated Privy user, creating any of their four wallets that is missing
-- **POST** `/api/v1/user/wallet` - Provision an additional delegated EVM wallet for the authenticated user
 
-#### Wallet provisioning
+#### Wealth plan wallets
 
-A user may hold several delegated EVM wallets — one per pot of money, so balances
-and PnL can be tracked apart. `POST /api/v1/user/wallet` provisions one and returns
-it as a linked account:
+A user holds more than one delegated wallet on a chain — one per pot of money, so
+balances and PnL can be tracked apart. Besides their own wallet, every user is given a
+`wealth_plan` wallet on Ethereum and one on Solana. `GET /api/v1/user` creates them and
+returns each as a linked account. There is no separate route for them.
 
 ```jsonc
-// request                          // response: 200, the wallet
-{ "purpose": "wealth_plan" }        { "id": "...", "type": "wallet", "address": "0x...",
-                                      "chain_type": "ethereum", "wallet_index": 1,
-                                      "delegated": true, "external_id": "<subject>-wealth_plan" }
+{ "id": "...", "type": "wallet", "address": "0x...",
+  "chain_type": "ethereum", "wallet_index": 1,
+  "delegated": true, "external_id": "<subject>-wealth_plan" }
 ```
 
-Wallets are named by **purpose, not HD index**. Privy's server API treats
+Wallets are named by **tag, not HD index**. Privy's server API treats
 `wallet_index` as read-only on the wallet it returns — only the client SDK can pin
-an index — so an index in the request would name something the enclave cannot
-honour. A purpose maps to a stable Privy `external_id` of `<privy DID subject>-<purpose>`,
-which is what identifies the wallet on any later call. Purposes are lowercase
-`[a-z][a-z0-9_-]{0,31}`; the charset is narrower than it looks because the purpose
-becomes part of the external ID, which Privy restricts to `[a-zA-Z0-9_-]`.
+an index — so an index would name something the enclave cannot honour. The tag is a
+stable Privy `external_id`: `<privy DID subject>-wealth_plan` on Ethereum, and the same
+with `-solana` after it on Solana. It is what identifies the wallet on any later call.
 
 The wallet is created on Privy's **wallet API** (`POST /v1/wallets`), with `owner` set
 to the user and the enclave's key quorum attached as an `additional_signer`:
@@ -91,8 +88,8 @@ request that can be retried away — it is a second address that may already hav
 received money, with no way to tell which one the user's funds went to. Four
 guards stack, so none has to be perfect on its own:
 
-1. concurrent callers within an enclave share a single create, keyed on the
-   external ID;
+1. requests for one user take turns within an enclave, so a second request finds the
+   wallets the first one made;
 2. the create is skipped when the user already holds a wallet with that external ID;
 3. the wallet is looked up directly as `GET /v1/wallets/ext_wal_<external_id>`, which
    answers whether one exists regardless of what the user record shows;
@@ -166,7 +163,6 @@ Three assertions guard every wallet before it is returned or signed with:
 ### Ethereum Signing
 - **POST** `/api/v1/user/signer/eth/secp256k1Sign` - User-authenticated raw-hash signature generation
 - **POST** `/api/v1/axal/signer/eth/secp256k1Sign` - HMAC-authenticated Axal raw-hash signature generation
-- **POST** `/api/v1/axal/signer/eth/personalSign` - HMAC-authenticated EIP-191 personal message signing
 
 #### Wallet selection
 
@@ -193,14 +189,6 @@ hash + ":" + privyId + ":" + walletAddress
 Anyone able to modify a request body in flight therefore cannot redirect a
 signature to another of the user's wallets: changing the address invalidates
 the signature, and stripping it leaves an HMAC that does not verify.
-
-The Axal `personalSign` route is provider-neutral. It accepts the `utf-8` and
-`hex` encodings supported by Privy, requires a provider-independent purpose,
-and verifies the requested wallet as described above. The HMAC covers the
-method, purpose, encoding, wallet, SHA-256 message digest, and Privy ID. Raw
-messages and signatures are not logged. Callers are responsible for applying
-any use-case-specific message or challenge validation before requesting a
-signature.
 
 #### Caching
 

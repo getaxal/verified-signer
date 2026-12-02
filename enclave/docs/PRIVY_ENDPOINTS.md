@@ -42,10 +42,10 @@ Two calls carry one more:
 |---|---|---|---|
 | `GET /v1/users/{user_id}` | [Get user by ID](https://docs.privy.io/api-reference/users/get) | `GetUser` | Read a user and their wallets |
 | `POST /v1/users/{user_id}/wallets` | [Pregenerate wallets](https://docs.privy.io/api-reference/users/pregenerate-wallets) | `CreateEmbeddedWallet` | Create a user's first Ethereum or Solana wallet |
-| `POST /v1/wallets` | [Create wallet](https://docs.privy.io/api-reference/wallets/create) | `CreateWallet` | Create an additional Ethereum wallet for a purpose |
+| `POST /v1/wallets` | [Create wallet](https://docs.privy.io/api-reference/wallets/create) | `CreateWallet` | Create a wealth plan wallet, on Ethereum or Solana |
 | `GET /v1/wallets/{wallet_id}` | [Get wallet](https://docs.privy.io/api-reference/wallets/get) | `WalletByExternalID` | Find a purpose wallet by its external id |
 | `GET /v1/wallets` | [Get wallets](https://docs.privy.io/api-reference/wallets/get-all) | `UserWalletsAt` | Confirm a wallet at an address belongs to a user |
-| `POST /v1/wallets/{wallet_id}/rpc` | [secp256k1_sign](https://docs.privy.io/api-reference/wallets/ethereum/secp256k1-sign), [personal_sign](https://docs.privy.io/api-reference/wallets/ethereum/personal-sign), [signTransaction](https://docs.privy.io/api-reference/wallets/solana/sign-transaction) | `Secp256k1Sign`, `PersonalSign`, `SolSignTransaction` | Sign |
+| `POST /v1/wallets/{wallet_id}/rpc` | [secp256k1_sign](https://docs.privy.io/api-reference/wallets/ethereum/secp256k1-sign), [signTransaction](https://docs.privy.io/api-reference/wallets/solana/sign-transaction) | `Secp256k1Sign`, `SolSignTransaction` | Sign |
 
 ## Which enclave route makes which calls
 
@@ -54,13 +54,12 @@ Calls in brackets happen only under the condition given.
 | Enclave route | Privy calls, in order |
 |---|---|
 | `GET /api/v1/user` | [`GET /v1/users/{id}`, when the user is not cached] → [`POST /v1/users/{id}/wallets` for Ethereum, when they have no delegated Ethereum wallet] together with [`POST /v1/users/{id}/wallets` for Solana, when they have no Solana wallet] → for each wealth plan wallet the record does not show, both chains together: [`GET /v1/wallets/ext_wal_<external_id>`] → [`POST /v1/wallets`, when that returned `404`] → [`GET /v1/wallets/ext_wal_<external_id>` again, when the create failed] → [`GET /v1/users/{id}` once more, when a wallet found or made is not yet on the record already read] |
-| `POST /api/v1/user/wallet` | [`GET /v1/users/{id}`, when the user is not cached] → [`POST /v1/users/{id}/wallets` for Ethereum, when they have no delegated Ethereum wallet] → [`GET /v1/wallets/ext_wal_<external_id>`, when the wallet is not on the user's record] → [`POST /v1/wallets`, when that returned `404`] → [`GET /v1/wallets/ext_wal_<external_id>` again, when the create failed] → [`GET /v1/users/{id}` once more, when the wallet is not yet on the record already read] |
 | Every signing route | [`GET /v1/users/{id}`, when the user is not cached] → [`GET /v1/wallets?user_id=…&address=…`, when the address is not a delegated wallet on the cached record] → `POST /v1/wallets/{wallet_id}/rpc` |
 
-A signing route never creates a wallet. `POST /api/v1/user/wallet` creates the Ethereum first
-wallet when it is missing, and no Solana wallet. `GET /api/v1/user` creates all four of a user's
-wallets in two steps: the two first wallets at the same time, then the two wealth plan wallets
-at the same time. It answers once all of them are done, and fails if any could not be made.
+A signing route never creates a wallet. `GET /api/v1/user` is the only route that does. It
+creates all four of a user's wallets in two steps: the two first wallets at the same time, then
+the two wealth plan wallets at the same time. It answers once all of them are done, and fails
+if any could not be made.
 
 For a cached user signing with a wallet already on their record, a signature costs one Privy
 call.
@@ -136,8 +135,7 @@ Privy docs: [Create wallet](https://docs.privy.io/api-reference/wallets/create)
 `CreateWallet` in [privy/service.go](../privy-signer/privy/service.go), called by the user
 service ([users/purpose_wallets.go](../privy-signer/users/purpose_wallets.go)). It creates an
 additional wallet that the user owns and Axal can sign with. `GET /api/v1/user` uses it for the
-wealth plan wallets on Ethereum and Solana, and `POST /api/v1/user/wallet` for an Ethereum wallet
-named by the caller.
+wealth plan wallets on Ethereum and Solana.
 
 ```jsonc
 {
@@ -176,7 +174,7 @@ exists under an external id.
 | Response | Meaning to the enclave |
 |---|---|
 | `200` | The wallet exists. It is used in place of creating one. |
-| `404` | No wallet under that external id. Not an error: this is the normal answer the first time a purpose is requested. |
+| `404` | No wallet under that external id. Not an error: this is the normal answer the first time a user's wealth plan wallet is looked for. |
 | Anything else | Passed to the caller as an error. |
 
 It is called before a create, and again after a create that failed.
@@ -202,19 +200,18 @@ It does not follow `next_cursor`. It then requires Axal's key quorum among the w
 
 ### POST /v1/wallets/{wallet_id}/rpc
 
-`Secp256k1Sign`, `PersonalSign` and `SolSignTransaction` in
+`Secp256k1Sign` and `SolSignTransaction` in
 [privy/service.go](../privy-signer/privy/service.go), one for each method below. They are
 called by the signing service, which makes no call to Privy of its own. `{wallet_id}` is the
 Privy wallet id the request's address resolved to. Every call carries the
 [authorization signature](#the-authorization-signature).
 
-Three methods are used. The body sent to Privy is the caller's `method` and `params`, with the
-enclave's own fields (`privy_id`, `wallet_address`, `purpose`) removed.
+Two methods are used. The body sent to Privy is the caller's `method` and `params`, with the
+enclave's own fields (`privy_id`, `wallet_address`) removed.
 
 | Method | Privy docs | Enclave routes | Body sent | Read from the response |
 |---|---|---|---|---|
 | `secp256k1_sign` | [secp256k1_sign](https://docs.privy.io/api-reference/wallets/ethereum/secp256k1-sign) | `…/user/signer/eth/secp256k1Sign`, `…/axal/signer/eth/secp256k1Sign` | `{"method":"secp256k1_sign","params":{"hash":"0x…"}}` | `data.signature`, `data.encoding` |
-| `personal_sign` | [personal_sign](https://docs.privy.io/api-reference/wallets/ethereum/personal-sign) | `…/axal/signer/eth/personalSign` | `{"method":"personal_sign","params":{"message":"…","encoding":"utf-8"}}` (`encoding` is `utf-8` or `hex`) | `data.signature`, `data.encoding` |
 | `signTransaction` | [signTransaction](https://docs.privy.io/api-reference/wallets/solana/sign-transaction) | `…/user/signer/solana/signTransaction`, `…/axal/signer/solana/signTransaction` | `{"method":"signTransaction","params":{"transaction":"<base64>","encoding":"base64"}}` | `data.signed_transaction`, `data.encoding` |
 
 `signTransaction` signs and returns the transaction. It does not send it to the network. A `200`

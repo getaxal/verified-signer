@@ -175,7 +175,7 @@ digraph signing_request {
 
     // The signing service calls the Privy service directly. The arrow is drawn in two
     // pieces so that it runs straight across the user service's lifeline.
-    s12 -> u12 [label="Secp256k1Sign, PersonalSign\nor SolSignTransaction", arrowhead=none]
+    s12 -> u12 [label="Secp256k1Sign\nor SolSignTransaction", arrowhead=none]
     u12 -> v12
     v12 -> p12 [label="POST wallet RPC, with\nauthorization signature"]
     v13 -> p13 [label="signature", dir=back, style=dashed]

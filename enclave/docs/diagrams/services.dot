@@ -35,7 +35,7 @@ digraph services {
 
     // Each label is the interface the call goes through.
     router  -> signing [label="  signing.Service\n  the signing routes"]
-    router  -> users   [label="  users.Service\n  GetUser, CreateWallet"]
+    router  -> users   [label="  users.Service\n  GetUser"]
     signing -> users   [label="  users.Service\n  DelegatedWallet", constraint=false]
     signing -> client  [label="  privy.Service\n  the signing calls"]
     users   -> client  [label="  privy.Service\n  users and wallets"]

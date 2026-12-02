@@ -45,7 +45,7 @@ run `diagrams/render.sh`. It needs Graphviz.
 
 ## Wallets: GET /user
 
-Every user is owed four wallets, and `GET /user` is the only route that creates all of them:
+Every user is owed four wallets, and `GET /user` is the only route that creates a wallet:
 
 | Wallet | Chain | Tag in the response (`external_id`) |
 |---|---|---|

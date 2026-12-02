@@ -62,9 +62,6 @@ type Service interface {
 	// Secp256k1Sign has a wallet sign a hash.
 	Secp256k1Sign(walletID string, request data.PrivySigningData) (*data.EthSecp256k1SignResponse, *data.HttpError)
 
-	// PersonalSign has a wallet sign an EIP-191 personal message.
-	PersonalSign(walletID string, request data.PrivyPersonalSignData) (*data.PersonalSignResponse, *data.HttpError)
-
 	// SolSignTransaction has a wallet sign a solana transaction and returns it signed. The
 	// transaction is not sent.
 	SolSignTransaction(walletID string, request data.PrivySolSignTransactionData) (*data.SolSignTransactionResponse, *data.HttpError)
@@ -212,16 +209,6 @@ func (s *service) UserWalletsAt(userID string, address string) ([]*data.PrivyWal
 // Secp256k1Sign has a wallet sign a hash.
 func (s *service) Secp256k1Sign(walletID string, request data.PrivySigningData) (*data.EthSecp256k1SignResponse, *data.HttpError) {
 	var signed data.EthSecp256k1SignResponse
-	if httpErr := s.walletRPC(walletID, request, &signed); httpErr != nil {
-		return nil, httpErr
-	}
-
-	return &signed, nil
-}
-
-// PersonalSign has a wallet sign an EIP-191 personal message.
-func (s *service) PersonalSign(walletID string, request data.PrivyPersonalSignData) (*data.PersonalSignResponse, *data.HttpError) {
-	var signed data.PersonalSignResponse
 	if httpErr := s.walletRPC(walletID, request, &signed); httpErr != nil {
 		return nil, httpErr
 	}

@@ -512,13 +512,9 @@ func TestAxalSolSignTransaction_DocumentedTestVector(t *testing.T) {
 	}
 }
 
-// The three eth routes sign with the eth wallet the request names: the user service is asked
+// Both eth routes sign with the eth wallet the request names: the user service is asked
 // about the ethereum chain, and Privy is sent its own body and nothing of the enclave's.
 func TestEthSigning_SignsWithTheNamedWallet(t *testing.T) {
-	personal := &data.AxalEthPersonalSignRequest{Method: "personal_sign", PrivyID: testPrivyID, WalletAddress: ethWalletAddr, Purpose: "login"}
-	personal.Params.Message = "hello"
-	personal.Params.Encoding = "utf-8"
-
 	hashBody := `{"method":"secp256k1_sign","params":{"hash":"` + ethTestHash + `"}}`
 
 	routes := map[string]struct {
@@ -545,16 +541,6 @@ func TestEthSigning_SignsWithTheNamedWallet(t *testing.T) {
 				return resp.Data.Signature, nil
 			},
 			wantBody: hashBody,
-		},
-		"axal personal sign": {
-			sign: func(h *harness) (string, *data.HttpError) {
-				resp, httpErr := h.AxalEthPersonalSign(personal, hmacOf(testSecret, personal.AuthPayload()))
-				if httpErr != nil {
-					return "", httpErr
-				}
-				return resp.Data.Signature, nil
-			},
-			wantBody: `{"method":"personal_sign","params":{"message":"hello","encoding":"utf-8"}}`,
 		},
 	}
 
@@ -590,10 +576,6 @@ func TestEthSigning_SignsWithTheNamedWallet(t *testing.T) {
 
 // An Axal eth request whose signature does not match is refused before anything else happens.
 func TestAxalEthSigning_RejectsAnInvalidHMAC(t *testing.T) {
-	personal := &data.AxalEthPersonalSignRequest{Method: "personal_sign", PrivyID: testPrivyID, WalletAddress: ethWalletAddr, Purpose: "login"}
-	personal.Params.Message = "hello"
-	personal.Params.Encoding = "utf-8"
-
 	hashReq := data.NewAxalEthSecp256k1SignRequest(ethTestHash, testPrivyID, ethWalletAddr)
 
 	// A signature that is valid, but for another wallet.
@@ -606,10 +588,6 @@ func TestAxalEthSigning_RejectsAnInvalidHMAC(t *testing.T) {
 		},
 		"secp256k1 signed for another wallet": func(h *harness) *data.HttpError {
 			_, httpErr := h.AxalEthSecp256k1Sign(hashReq, hmacOf(testSecret, otherWallet.AuthPayload()))
-			return httpErr
-		},
-		"personal sign with another secret": func(h *harness) *data.HttpError {
-			_, httpErr := h.AxalEthPersonalSign(personal, hmacOf("another-secret", personal.AuthPayload()))
 			return httpErr
 		},
 	}

@@ -56,7 +56,6 @@ func initRoutes(r *gin.Engine, api *API) {
 		userGroup := v1.Group("/user")
 		{
 			userGroup.GET("", api.GetUserHandler)
-			userGroup.POST("/wallet", api.CreateUserWalletHandler)
 
 			signerGroup := userGroup.Group("/signer")
 			{
@@ -81,7 +80,6 @@ func initRoutes(r *gin.Engine, api *API) {
 				axalEthGroup := axalSignerGroup.Group("/eth")
 				{
 					axalEthGroup.POST("/secp256k1Sign", api.AxalEthSecp256k1SignTxHandler)
-					axalEthGroup.POST("/personalSign", api.AxalEthPersonalSignHandler)
 				}
 
 				axalSolGroup := axalSignerGroup.Group("/solana")

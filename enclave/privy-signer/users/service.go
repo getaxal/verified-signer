@@ -31,10 +31,6 @@ type Service interface {
 	// what is still missing.
 	GetUser(privyID string) (*data.PrivyUser, *data.HttpError)
 
-	// CreateWallet provisions an additional delegated eth wallet for a user, named by what it
-	// is for, and returns it. Asking again for the same purpose returns the same wallet.
-	CreateWallet(privyID string, purpose string) (*data.LinkedAccount, *data.HttpError)
-
 	// DelegatedWallet returns the wallet a user holds at an address on a chain, if it is one
 	// Axal may sign with. An address that is not such a wallet of theirs is an error.
 	//

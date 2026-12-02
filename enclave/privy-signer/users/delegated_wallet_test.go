@@ -15,8 +15,8 @@ import (
 // The external id a wealth_plan wallet for the test user carries.
 const resolveExternalID = "cm00000000000000000001-" + wealthPurpose
 
-// resolveServer mocks the two reads resolveCreatedWallet depends on: the user record, and
-// the wallet-by-external-id lookup.
+// resolveServer mocks the reads that identifying a wallet depends on: the user record, the
+// wallet-by-external-id lookup, and the list of a user's wallets at an address.
 //
 // It is deliberately not walletProvisioningServer. That one derives its answers from a
 // create it performed, and every case worth testing here is one where the create has
@@ -103,6 +103,30 @@ func walletOneAccount(externalID string) data.LinkedAccount {
 	}
 }
 
+// The solana wealth plan wallet every user of resolveServer already holds, as their record
+// carries it and as the wallet endpoint returns it. None of these tests is about it. It is
+// there so that a user read has nothing to create on solana: the mock answers no create.
+const solWealthPlanAddr = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+
+func solWealthPlanAccount() data.LinkedAccount {
+	return data.LinkedAccount{
+		WalletID: "wsol1", Type: "wallet", Address: solWealthPlanAddr,
+		ChainType: "solana", Delegated: true, WalletIndex: 1,
+	}
+}
+
+func solWealthPlanObject() *data.PrivyWallet {
+	return &data.PrivyWallet{
+		ID:         "wsol1",
+		Address:    solWealthPlanAddr,
+		ChainType:  "solana",
+		ExternalID: resolveExternalID + "-solana",
+		AdditionalSigners: []*data.AdditionalSigner{
+			{SignerID: "test-signer-id"},
+		},
+	}
+}
+
 // The same wallet as the wallet endpoint returns it: signers attached, no index and no
 // delegated flag, because the wallet object carries neither.
 func walletOneObject() *data.PrivyWallet {
@@ -135,13 +159,13 @@ func newResolveClient(t *testing.T, state *resolveServer) *service {
 				return
 			}
 
-			// Every user here also holds a delegated solana wallet, for the reason they hold
-			// wallet 0: without one, GetUser provisions it and the mock would be answering a
-			// create it is not the subject of. It is added here rather than in each test's
-			// accounts because none of these tests is about it.
+			// Every user here also holds both of their solana wallets, for the reason they hold
+			// wallet 0: without them, GetUser provisions them and the mock would be answering a
+			// create it is not the subject of. They are added here rather than in each test's
+			// accounts because none of these tests is about them.
 			b, _ := json.Marshal(data.PrivyUser{
 				PrivyID:        walletTestPrivyID,
-				LinkedAccounts: append(append([]data.LinkedAccount(nil), accounts...), solWalletAccount()),
+				LinkedAccounts: append(append([]data.LinkedAccount(nil), accounts...), solWalletAccount(), solWealthPlanAccount()),
 			})
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(b)
@@ -179,6 +203,15 @@ func newResolveClient(t *testing.T, state *resolveServer) *service {
 			}
 
 			ref := strings.TrimPrefix(r.URL.Path, "/v1/wallets/")
+
+			// The solana wealth plan wallet is always there to be found.
+			if solWealth := solWealthPlanObject(); ref == data.ExternalWalletRef(solWealth.ExternalID) {
+				b, _ := json.Marshal(solWealth)
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(b)
+				return
+			}
+
 			if wallet == nil || ref != data.ExternalWalletRef(wallet.ExternalID) {
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = w.Write([]byte(`{"error":"wallet not found"}`))
@@ -209,22 +242,19 @@ func newResolveClient(t *testing.T, state *resolveServer) *service {
 	return cli
 }
 
-// A wallet created this way is a real embedded wallet and lands on the user's record at the next
-// HD index, so that is where its index and delegated flag must come from — the wallet object
+// A purpose wallet is a real embedded wallet and lands on the user's record at the next HD
+// index, so that is where its index and delegated flag must come from — the wallet object
 // carries neither.
-func TestCreateWallet_TakesTheIndexFromTheUserRecord(t *testing.T) {
+func TestGetUser_TakesAWealthPlanWalletsIndexFromTheUserRecord(t *testing.T) {
 	state := &resolveServer{
 		accounts: []data.LinkedAccount{walletZeroAccount(), walletOneAccount("")},
 		wallet:   walletOneObject(),
 	}
 	cli := newResolveClient(t, state)
 
-	wallet, httpErr := cli.CreateWallet(walletTestPrivyID, wealthPurpose)
+	wallet, httpErr := ethWealthPlanWallet(t, cli)
 	if httpErr != nil {
-		t.Fatalf("CreateWallet() error = %+v", httpErr)
-	}
-	if wallet == nil {
-		t.Fatal("CreateWallet() = nil, want the wallet Privy holds under the external id")
+		t.Fatalf("GetUser() error = %+v", httpErr)
 	}
 
 	if wallet.WalletID != "w1" {
@@ -239,31 +269,32 @@ func TestCreateWallet_TakesTheIndexFromTheUserRecord(t *testing.T) {
 
 	// Privy does not echo external ids inside linked_accounts, so it has to be carried over
 	// from the wallet object — without it the cached record cannot recognise this wallet on a
-	// repeat provisioning call.
+	// repeat call.
 	if wallet.ExternalID != resolveExternalID {
 		t.Errorf("ExternalID = %q, want %q carried over from the wallet object", wallet.ExternalID, resolveExternalID)
 	}
 
-	// The record already carried the wallet, which is the case on every repeat call. Reading it
-	// a second time would be a GET for something already in hand.
+	// The record already carried the wallet, which is the case whenever the wallet is older
+	// than the cached record. Reading it a second time would be a GET for something already in
+	// hand.
 	if got := atomic.LoadInt64(&state.getCount); got != 1 {
 		t.Errorf("user fetches = %d, want 1: the record was read once and already carried the wallet", got)
 	}
 }
 
 // The user record is eventually consistent: a wallet has been seen to be missing from it for
-// longer than the request that created it. Resolution must not fail in that window — the wallet
-// exists, may be funded, and is signable — so the wallet object stands in.
-func TestCreateWallet_ResolvesBeforeTheRecordCatchesUp(t *testing.T) {
+// longer than the request that created it. The user read must not fail in that window — the
+// wallet exists, may be funded, and is signable — so the wallet object stands in.
+func TestGetUser_ReturnsAWealthPlanWalletBeforeTheRecordCatchesUp(t *testing.T) {
 	state := &resolveServer{
 		accounts: []data.LinkedAccount{walletZeroAccount()},
 		wallet:   walletOneObject(),
 	}
 	cli := newResolveClient(t, state)
 
-	wallet, httpErr := cli.CreateWallet(walletTestPrivyID, wealthPurpose)
+	wallet, httpErr := ethWealthPlanWallet(t, cli)
 	if httpErr != nil {
-		t.Fatalf("CreateWallet() error = %+v, want the wallet despite the lagging record", httpErr)
+		t.Fatalf("GetUser() error = %+v, want the wallet despite the lagging record", httpErr)
 	}
 
 	if wallet.WalletID != "w1" || wallet.Address != walletOneAddr {
@@ -293,17 +324,17 @@ func TestCreateWallet_ResolvesBeforeTheRecordCatchesUp(t *testing.T) {
 }
 
 // A lookup that fails is not a lookup that found nothing. Treating the two alike would read
-// a Privy outage as "no wallet exists" and let the caller create a second one.
-func TestCreateWallet_PropagatesALookupFailure(t *testing.T) {
+// a Privy outage as "no wallet exists" and create a second one.
+func TestGetUser_PropagatesAWalletLookupFailure(t *testing.T) {
 	state := &resolveServer{
 		accounts:     []data.LinkedAccount{walletZeroAccount(), walletOneAccount("")},
 		lookupStatus: http.StatusInternalServerError,
 	}
 	cli := newResolveClient(t, state)
 
-	wallet, httpErr := cli.CreateWallet(walletTestPrivyID, wealthPurpose)
+	user, httpErr := cli.GetUser(walletTestPrivyID)
 	if httpErr == nil {
-		t.Fatalf("CreateWallet() returned wallet %+v, want the lookup failure", wallet)
+		t.Fatalf("GetUser() returned %+v, want the lookup failure", user)
 	}
 	if httpErr.Code != http.StatusInternalServerError {
 		t.Errorf("Code = %d, want the lookup's own 500", httpErr.Code)
