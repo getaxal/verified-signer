@@ -12,9 +12,10 @@ CONFIG_FILE="$REPO_ROOT/enclave/config.yaml"
 
 # The enclave's address and size. The host forwards the API to this CID (host/cmd/main.go),
 # so the two change together. The Nitro Enclaves allocator on the instance has to reserve at
-# least this many CPUs and this much memory.
+# least this many CPUs and this much memory. The CPU count can be set from the environment
+# for a smaller instance: on a 2-vCPU host, run with ENCLAVE_CPUS=1.
 ENCLAVE_CID=5
-ENCLAVE_CPUS=2
+ENCLAVE_CPUS="${ENCLAVE_CPUS:-2}"
 ENCLAVE_MEMORY_MIB=512
 
 # The enclave's health route, reached through the host's HTTP proxy (host/cmd/main.go).
