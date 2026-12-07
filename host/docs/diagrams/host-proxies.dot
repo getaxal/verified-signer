@@ -1,0 +1,47 @@
+// The host's four proxies, between the enclave and everything outside it.
+// Render with ./render.sh
+
+digraph host_proxies {
+    rankdir  = TB
+    bgcolor  = white
+    fontname = "Helvetica"
+    fontsize = 13
+    nodesep  = 0.55
+    ranksep  = 0.60
+
+    node [shape=box, style="rounded,filled", fillcolor=white, color="#555555",
+          fontname="Helvetica", fontsize=12, margin="0.20,0.12"]
+    edge [fontname="Helvetica", fontsize=10.5, color="#555555", arrowsize=0.8]
+
+    backend [label="Axal backend\nor client"]
+
+    subgraph cluster_parent {
+        label     = "Parent EC2 instance"
+        labeljust = l
+        style     = "rounded"
+        color     = "#8a8a8a"
+        margin    = 20
+
+        // The four boxes with a blue fill are one process: the host.
+        p3 [label="Host: HTTP proxy\nTCP 8080", fillcolor="#eef2f8"]
+        p2 [label="Host: forwarder\nvsock 50002", fillcolor="#eef2f8"]
+        p1 [label="Host: forwarder\nvsock 50001", fillcolor="#eef2f8"]
+        p4 [label="Host: forwarder\nvsock 50004", fillcolor="#eef2f8"]
+
+        enclave [label="Nitro Enclave, CID 5\nAPI on vsock 50003", fillcolor="#eef7ee", color="#3d7a3d"]
+    }
+
+    privy [label="api.privy.io:443"]
+    sm    [label="Secrets Manager:443"]
+    imds  [label="Instance metadata:80"]
+
+    // Green: a vsock hop between the enclave and the host. Blue: a network hop.
+    backend -> p3      [label="  HTTP", color="#2f5fa8", fontcolor="#2f5fa8"]
+    p3      -> enclave [label="  HTTP over vsock", color="#2e7d32", fontcolor="#2e7d32"]
+    enclave -> p2      [label="  vsock", color="#2e7d32", fontcolor="#2e7d32"]
+    enclave -> p1      [label="  vsock", color="#2e7d32", fontcolor="#2e7d32"]
+    enclave -> p4      [label="  vsock", color="#2e7d32", fontcolor="#2e7d32"]
+    p2      -> privy   [label="  TCP", color="#2f5fa8", fontcolor="#2f5fa8"]
+    p1      -> sm      [label="  TCP", color="#2f5fa8", fontcolor="#2f5fa8"]
+    p4      -> imds    [label="  TCP", color="#2f5fa8", fontcolor="#2f5fa8"]
+}

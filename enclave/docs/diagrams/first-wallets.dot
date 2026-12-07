@@ -1,0 +1,47 @@
+// How GetUser gets a user their four wallets.
+// Render with ./render.sh
+
+digraph user_wallets {
+    rankdir  = TB
+    bgcolor  = white
+    fontname = "Helvetica"
+    fontsize = 13
+    nodesep  = 0.60
+    ranksep  = 0.45
+
+    node [shape=box, style="rounded,filled", fillcolor=white, color="#555555",
+          fontname="Helvetica", fontsize=12, margin="0.22,0.12"]
+    edge [fontname="Helvetica", fontsize=10.5, color="#555555", arrowsize=0.8]
+
+    call   [label="GET /user\nusers.Service.GetUser", fillcolor="#eef2f8"]
+    cached [label="Is the user in the cache,\nwith all four wallets?", shape=diamond, style="filled", fillcolor="#fff8e1", color="#b08a2e", margin="0.05,0.05"]
+
+    subgraph cluster_lock {
+        label     = "While holding this user's lock. A second request for the same user waits here."
+        labeljust = l
+        style     = "rounded,filled"
+        fillcolor = "#eef7ee"
+        color     = "#3d7a3d"
+        margin    = 18
+
+        read    [label="Read the user\nfrom the cache, or from Privy"]
+        first   [label="Create the missing first wallets\nEthereum and Solana, at the same time"]
+        purpose [label="Find or create the missing wealth plan wallets\nEthereum and Solana, at the same time"]
+        record  [label="Add the wallets that were made to the record\nand write it to the cache"]
+    }
+
+    failed [label="Did any wallet\nfail to be created?", shape=diamond, style="filled", fillcolor="#fff8e1", color="#b08a2e", margin="0.05,0.05"]
+    fail   [label="Fail the call with the create's error.\nThe next call creates only what is missing.", fillcolor="#fdecea", color="#b3423a"]
+    done   [label="Return the user\nwith all four wallets", fillcolor="#eef2f8"]
+
+    call    -> cached
+    cached  -> read    [label="  no"]
+    cached  -> done    [label="  yes"]
+    read    -> first
+    first   -> purpose [label="  all made"]
+    first   -> record  [label="  one failed"]
+    purpose -> record
+    record  -> failed
+    failed  -> fail    [label="  yes"]
+    failed  -> done    [label="  no"]
+}

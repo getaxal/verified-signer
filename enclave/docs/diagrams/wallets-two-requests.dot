@@ -1,0 +1,113 @@
+// Two GET /user requests for the same new user at almost the same moment. The second waits
+// for the user's lock, then finds what the first made. Each wallet is created once.
+// Render with ./render.sh
+//
+// How it is laid out: each participant is a column of small points joined by a dotted
+// lifeline. Each message is an edge between two points on the same row. A message that
+// points left is written left to right with dir=back, so the columns keep their order.
+// A message that passes over a lifeline is drawn in pieces, so that it runs straight.
+//
+// Columns: a Caller A, b Caller B, u User service, p Privy.
+//
+// To add a step, add a row: one point per participant, a link in each lifeline, a
+// rank=same line, and the message. A label grows upward from its arrow, so a row that
+// follows a box, or whose label has more than one line, needs minlen on the first
+// column's lifeline link above it.
+
+digraph wallets_two_requests {
+    rankdir  = TB
+    bgcolor  = white
+    ranksep  = 0.38
+    nodesep  = 0.90
+
+    node [fontname="Helvetica", fontsize=12]
+    edge [fontname="Helvetica", fontsize=10.5]
+
+    // Participants.
+    node [shape=box, style="rounded,filled", fillcolor="#eef2f8", color="#555555", margin="0.22,0.10"]
+    a0 [label="Caller A"]
+    b0 [label="Caller B"]
+    u0 [label="User service", fillcolor="#eef7ee", color="#3d7a3d"]
+    p0 [label="Privy\n(through the Privy service)"]
+    { rank=same; a0 -> b0 -> u0 -> p0 [style=invis] }
+
+    // Rows. A point is a place on a lifeline where a message starts or ends.
+    node [shape=point, width=0.02, height=0.02, color="#9a9a9a", label=""]
+    a1; a2; a3; a4; a5; a6; a7; a8; a9; a10
+    b1; b2; b3; b4; b5; b6; b7; b8; b9; b10
+    u1; u3; u4; u6; u8; u10
+    p1; p2; p3; p4; p5; p6; p7; p8; p9; p10
+
+    // Work a participant does on its own, drawn as a box on its lifeline.
+    node [shape=box, style="filled", fillcolor="#fff8e1", color="#b08a2e", margin="0.14,0.07", fontsize=10.5]
+    u2 [label="A takes this user's lock"]
+    u5 [label="B waits for the lock.\nIt sends nothing to Privy."]
+    u7 [label="A writes the record with all four wallets\nto the cache, and gives the lock back"]
+    u9 [label="B takes the lock and reads the record\nfrom the cache: nothing is missing"]
+
+    // Lifelines. The first column carries the extra room some rows need above them.
+    edge [arrowhead=none, style=dotted, color="#9a9a9a", weight=100]
+    a0 -> a1
+    a1 -> a2
+    a2 -> a3 [minlen=2]
+    a3 -> a4
+    a4 -> a5 [minlen=2]
+    a5 -> a6 [minlen=2]
+    a6 -> a7 [minlen=2]
+    a7 -> a8 [minlen=2]
+    a8 -> a9 [minlen=2]
+    a9 -> a10 [minlen=2]
+    b0 -> b1
+    b1 -> b2
+    b2 -> b3
+    b3 -> b4
+    b4 -> b5
+    b5 -> b6
+    b6 -> b7
+    b7 -> b8
+    b8 -> b9
+    b9 -> b10
+    u0 -> u1
+    u1 -> u2
+    u2 -> u3
+    u3 -> u4
+    u4 -> u5
+    u5 -> u6
+    u6 -> u7
+    u7 -> u8
+    u8 -> u9
+    u9 -> u10
+    p0 -> p1
+    p1 -> p2
+    p2 -> p3
+    p3 -> p4
+    p4 -> p5
+    p5 -> p6
+    p6 -> p7
+    p7 -> p8
+    p8 -> p9
+    p9 -> p10
+
+    { rank=same; a1; b1; u1; p1 }
+    { rank=same; a2; b2; u2; p2 }
+    { rank=same; a3; b3; u3; p3 }
+    { rank=same; a4; b4; u4; p4 }
+    { rank=same; a5; b5; u5; p5 }
+    { rank=same; a6; b6; u6; p6 }
+    { rank=same; a7; b7; u7; p7 }
+    { rank=same; a8; b8; u8; p8 }
+    { rank=same; a9; b9; u9; p9 }
+    { rank=same; a10; b10; u10; p10 }
+
+    // Messages. Solid is a request, dashed is its answer, red is an answer that is an error.
+    edge [arrowhead=normal, arrowtail=normal, arrowsize=0.8, style=solid, color="#333333", weight=1]
+
+    a1 -> b1 [label="GetUser(user)", arrowhead=none]
+    b1 -> u1 []
+    u3 -> p3 [label="read the user, then start creating the wallets"]
+    b4 -> u4 [label="GetUser(user)"]
+    u6 -> p6 [label="all four wallets", style=dashed, dir=back]
+    a8 -> b8 [label="200, the user with four wallets", style=dashed, dir=back]
+    b8 -> u8 [style=dashed, dir=none]
+    b10 -> u10 [label="200, the same four wallets", style=dashed, dir=back]
+}

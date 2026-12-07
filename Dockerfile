@@ -24,9 +24,12 @@ WORKDIR /app
 COPY common/ ./common/
 COPY enclave/ ./enclave/
 
-# Build the application with static linking for Nitro Enclaves
+# Build the application with static linking for Nitro Enclaves.
+# The target architecture is left to default to the build host's, because an
+# enclave image has to match its parent instance: x86 hosts produce an amd64
+# binary, Graviton hosts an arm64 one.
 WORKDIR /app/enclave
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+RUN CGO_ENABLED=0 GOOS=linux go build \
     -v -a -ldflags '-s -w -extldflags "-static"' \
     -installsuffix cgo \
     -o main ./cmd

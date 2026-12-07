@@ -1,0 +1,47 @@
+// What happens to one first wallet during GET /user, with every way it can fail.
+// The Ethereum wallet and the Solana wallet each go through this, at the same time.
+// Render with ./render.sh
+
+digraph first_wallet {
+    rankdir  = TB
+    bgcolor  = white
+    fontname = "Helvetica"
+    fontsize = 13
+    nodesep  = 0.55
+    ranksep  = 0.45
+
+    node [shape=box, style="rounded,filled", fillcolor=white, color="#555555",
+          fontname="Helvetica", fontsize=12, margin="0.22,0.12"]
+    edge [fontname="Helvetica", fontsize=10.5, color="#555555", arrowsize=0.8]
+
+    start [label="One first wallet\nthe Ethereum one, or the Solana one", fillcolor="#eef2f8"]
+
+    node [shape=diamond, style="filled", fillcolor="#fff8e1", color="#b08a2e", margin="0.05,0.05"]
+    has      [label="Does the user's record show a delegated\nwallet on this chain, without a tag?"]
+    embedded [label="Solana only:\ndoes the user already hold a Solana wallet\nthat was made without Axal's signer?"]
+    answer   [label="What does\nPrivy answer?"]
+    signer   [label="Is there now a delegated wallet\non this chain on the record?"]
+
+    node [shape=box, style="rounded,filled", fillcolor=white, color="#555555", margin="0.22,0.12"]
+    create  [label="Create the wallet\nsigner: Axal's key quorum"]
+    take    [label="Take this chain's wallets from the answer\nand add them to the record"]
+    nothing [label="Nothing to do", fillcolor="#eef7ee", color="#3d7a3d"]
+    done    [label="The wallet is on the record", fillcolor="#eef7ee", color="#3d7a3d"]
+    cannot  [label="Nothing is created. Privy will not make a second one,\nand only the user's own client can add the signer.\nThe wallet is returned as delegated: false.", fillcolor="#eef2f8"]
+
+    node [fillcolor="#fdecea", color="#b3423a"]
+    failcreate [label="Fail with Privy's status and message"]
+    failsigner [label="Fail with 500.\nThe wallet came back without Axal's signer."]
+
+    start    -> has
+    has      -> nothing    [label="  yes"]
+    has      -> embedded   [label="  no"]
+    embedded -> cannot     [label="  yes"]
+    embedded -> create     [label="  no"]
+    create   -> answer
+    answer   -> take       [label="  200, the user"]
+    answer   -> failcreate [label="  an error"]
+    take     -> signer
+    signer   -> done       [label="  yes"]
+    signer   -> failsigner [label="  no"]
+}

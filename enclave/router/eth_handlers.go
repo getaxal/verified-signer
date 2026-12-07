@@ -3,7 +3,6 @@ package router
 import (
 	"net/http"
 
-	privysigner "github.com/getaxal/verified-signer/enclave/privy-signer"
 	"github.com/getaxal/verified-signer/enclave/privy-signer/data"
 	"github.com/gin-gonic/gin"
 	log "github.com/sirupsen/logrus"
@@ -11,7 +10,7 @@ import (
 
 // Handles the Ethereum secp256k1_sign method for users. JWT auth only.
 // It fetches the users delegated eth wallet from the privy backend.
-func UserEthSecp256k1SignTxHandler(c *gin.Context) {
+func (api *API) UserEthSecp256k1SignTxHandler(c *gin.Context) {
 	auth := c.GetHeader("auth")
 
 	if auth == "" {
@@ -46,7 +45,7 @@ func UserEthSecp256k1SignTxHandler(c *gin.Context) {
 	}
 
 	// User handler - JWT auth only, privy_id extracted from JWT
-	resp, httpErr := privysigner.PrivyCli.UserEthSecp256k1Sign(&secp256k1Sign, auth)
+	resp, httpErr := api.Signing.UserEthSecp256k1Sign(&secp256k1Sign, auth)
 	if httpErr != nil {
 		log.Errorf("User eth secp256k1 sign API error could not sign tx with err: %v", httpErr.Message.Message)
 		c.JSON(httpErr.Code, httpErr.Message)
@@ -56,39 +55,8 @@ func UserEthSecp256k1SignTxHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, resp)
 }
 
-// AxalEthPersonalSignHandler signs a validated personal message with a user's
-// delegated EVM wallet. Authentication is backend-to-enclave HMAC; no user JWT
-// or client signing capability is accepted on this route.
-func AxalEthPersonalSignHandler(c *gin.Context) {
-	hmacSignature := c.GetHeader("auth")
-	if hmacSignature == "" {
-		c.JSON(http.StatusUnauthorized, data.Message{Message: "Missing HMAC signature"})
-		return
-	}
-
-	var signRequest data.AxalEthPersonalSignRequest
-	if err := c.ShouldBindJSON(&signRequest); err != nil {
-		log.Errorf("Axal personal sign API error: invalid request data")
-		c.JSON(http.StatusBadRequest, data.Message{Message: "signing data is invalid"})
-		return
-	}
-	if err := signRequest.Validate(); err != nil {
-		log.Errorf("Axal personal sign API validation failed: %v", err)
-		c.JSON(http.StatusBadRequest, data.Message{Message: "signing data is invalid"})
-		return
-	}
-
-	resp, httpErr := privysigner.PrivyCli.AxalEthPersonalSign(&signRequest, hmacSignature)
-	if httpErr != nil {
-		log.Errorf("Axal personal sign API error: %v", httpErr.Message.Message)
-		c.JSON(httpErr.Code, httpErr.Message)
-		return
-	}
-	c.JSON(http.StatusOK, resp)
-}
-
 // Axal handler - HMAC auth only
-func AxalEthSecp256k1SignTxHandler(c *gin.Context) {
+func (api *API) AxalEthSecp256k1SignTxHandler(c *gin.Context) {
 
 	hmacSignature := c.GetHeader("auth")
 	if hmacSignature == "" {
@@ -115,7 +83,7 @@ func AxalEthSecp256k1SignTxHandler(c *gin.Context) {
 		return
 	}
 
-	resp, httpErr := privysigner.PrivyCli.AxalEthSecp256k1Sign(&secp256k1Sign, hmacSignature)
+	resp, httpErr := api.Signing.AxalEthSecp256k1Sign(&secp256k1Sign, hmacSignature)
 	if httpErr != nil {
 		log.Errorf("Axal eth secp256k1 sign API error: %v", httpErr.Message.Message)
 		c.JSON(httpErr.Code, httpErr.Message)

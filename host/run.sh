@@ -1,55 +1,55 @@
 #!/bin/bash
 
-# Simple script to run Go application in background with logging
+# Builds the host and starts it in the background.
+#
 # Usage: ./run.sh
+#
+# The host is the same in every environment. Start it before the enclave: the enclave reads
+# its secrets through the host when it boots.
 
-LOG_DIR="./log"
-LOG_FILE="$LOG_DIR/host.log"
-PID_FILE="$LOG_DIR/app.pid"
+set -euo pipefail
 
-# Colors for output
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m' # No Color
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
-# Create log directory
-mkdir -p "$LOG_DIR"
-
-echo "🚀 Starting Go application..."
-
-# Check if already running
-if [ -f "$PID_FILE" ] && [ -s "$PID_FILE" ]; then
-    PID=$(cat "$PID_FILE")
-    if ps -p "$PID" > /dev/null 2>&1; then
-        echo -e "${YELLOW}⚠️  Application already running with PID: $PID${NC}"
-        echo "   Use './stop.sh' to stop it first"
-        exit 1
-    else
-        echo "   Removing stale PID file..."
-        rm -f "$PID_FILE"
-    fi
+if pid="$(host_pid)"; then
+    fail "the host is already running (PID $pid). Stop it first with ./stop.sh."
 fi
 
-# Start the application in background
-nohup go run cmd/main.go >> "$LOG_FILE" 2>&1 &
-APP_PID=$!
+command -v go >/dev/null 2>&1 || fail "go is not installed"
 
-# Save the PID
-echo $APP_PID > "$PID_FILE"
+mkdir -p "$LOG_DIR" "$(dirname "$BIN")"
 
-# Wait a moment and verify it started
-sleep 1
+say "Building the host"
 
-if ps -p "$APP_PID" > /dev/null 2>&1; then
-    echo -e "${GREEN}✅ Application started successfully!${NC}"
-    echo "   📋 PID: $APP_PID"
-    echo "   📝 Logs: $LOG_FILE"
-    echo "   🔍 Follow logs: tail -f $LOG_FILE"
-    echo "   🛑 Stop with: ./stop.sh"
-else
-    echo -e "${RED}❌ Failed to start application${NC}"
-    echo "   Check logs: tail $LOG_FILE"
+(cd "$HOST_DIR" && go build -o "$BIN" ./cmd)
+
+touch "$LOG_FILE"
+lines_before="$(wc -l < "$LOG_FILE")"
+
+say "Starting the host"
+
+nohup "$BIN" >> "$LOG_FILE" 2>&1 &
+echo $! > "$PID_FILE"
+
+# Long enough for the four proxies to bind their ports, or to log that they could not.
+sleep 2
+
+if ! pid="$(host_pid)"; then
     rm -f "$PID_FILE"
-    exit 1
+    say ""
+    tail -n 20 "$LOG_FILE" || true
+    fail "the host exited while starting. Its last log lines are above."
 fi
+
+# A proxy that cannot bind logs the error and gives up, while the process carries on without
+# it. That leaves a host that looks alive and cannot serve, so it is treated as a failed start.
+if problems="$(tail -n "+$((lines_before + 1))" "$LOG_FILE" | grep -E 'fail to listen|Server error')"; then
+    end_process "$pid" || true
+    rm -f "$PID_FILE"
+    say ""
+    say "$problems"
+    fail "a proxy could not start, so the host was stopped. The log lines are above."
+fi
+
+say "The host is running (PID $pid)."
+say "Log: $LOG_FILE  (./logs.sh -f to follow)"
