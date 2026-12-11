@@ -616,3 +616,35 @@ func TestCreateWalletRequest_EdgeCases(t *testing.T) {
 		}
 	})
 }
+
+// A google_oauth or apple_oauth account carries its address in `email`. The
+// enclave parses Privy's user and serializes it back to the backend, so the
+// field has to survive the round trip.
+func TestPrivyUser_OAuthEmailRoundTrip(t *testing.T) {
+	privyJSON := `{"id":"` + testPrivyID + `","linked_accounts":[
+		{"type":"google_oauth","subject":"1","email":"g@example.com"},
+		{"type":"apple_oauth","subject":"2","email":"abc@privaterelay.appleid.com"}]}`
+
+	var user PrivyUser
+	if err := json.Unmarshal([]byte(privyJSON), &user); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	out, err := json.Marshal(user)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var back PrivyUser
+	if err := json.Unmarshal(out, &back); err != nil {
+		t.Fatalf("unmarshal round trip: %v", err)
+	}
+
+	want := []string{"g@example.com", "abc@privaterelay.appleid.com"}
+	if len(back.LinkedAccounts) != len(want) {
+		t.Fatalf("got %d linked accounts, want %d", len(back.LinkedAccounts), len(want))
+	}
+	for i, w := range want {
+		if got := back.LinkedAccounts[i].Email; got != w {
+			t.Errorf("account %d email = %q, want %q", i, got, w)
+		}
+	}
+}

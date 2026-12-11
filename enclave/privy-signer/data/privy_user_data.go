@@ -19,6 +19,10 @@ type LinkedAccount struct {
 	// Email-specific fields
 	Address string `json:"address,omitempty"`
 
+	// OAuth-specific fields. Privy puts the address of a google_oauth or
+	// apple_oauth account in `email`, never in `address`.
+	Email string `json:"email,omitempty"`
+
 	// Wallet-specific fields
 	WalletIndex      int    `json:"wallet_index"`
 	ChainID          string `json:"chain_id,omitempty"`
